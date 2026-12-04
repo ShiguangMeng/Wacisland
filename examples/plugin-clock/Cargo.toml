@@ -1,0 +1,22 @@
+[package]
+name = "wacisland-plugin-clock"
+version = "1.0.0"
+edition = "2021"
+description = "Wacisland 示例插件：待机时钟、角落挂件、展开面板与设置页接入。"
+license = "MIT"
+
+[lib]
+name = "wacisland_plugin_clock"
+crate-type = ["cdylib"]
+
+[dependencies]
+wacisland-plugin-api = { path = "../../crates/wacisland-plugin-api" }
+
+# 独立 workspace，避免被宿主 workspace 的默认构建带入。
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

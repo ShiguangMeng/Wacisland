@@ -1,0 +1,11 @@
+[package]
+name = "wacisland-plugin-api"
+version = "1.0.0"
+edition = "2021"
+description = "Wacisland plugin ABI: versioned C interface shared by the host and plugin DLLs."
+authors = ["Wacisland Contributors"]
+license = "MIT"
+
+[lib]
+name = "wacisland_plugin_api"
+crate-type = ["rlib"]

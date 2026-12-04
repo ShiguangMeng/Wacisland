@@ -196,6 +196,7 @@ winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait
 | [src/island](src/island) | 形态布局、媒体视图、动画与命中裁剪 |
 | [src/smtc.rs](src/smtc.rs) · [src/audio.rs](src/audio.rs) | 媒体会话、播放控制与频谱采集 |
 | [src/settings](src/settings) · [src/tray.rs](src/tray.rs) | 设置窗口与托盘菜单 |
+| [src/plugin](src/plugin) · [crates/wacisland-plugin-api](crates/wacisland-plugin-api) | 插件加载器、宿主 API、绘制代理与插件设置页 |
 | [src/config.rs](src/config.rs) · [src/logger.rs](src/logger.rs) | 配置、日志轮转和崩溃记录 |
 | [src/physics.rs](src/physics.rs) · [build.rs](build.rs) | 弹簧运动、应用图标与 Windows 资源 |
 

@@ -28,6 +28,8 @@ use crate::config::{AppConfig, GlassMaterial, IdleContent, LyricTransition};
 use crate::gfx::svg::{IconKind, SvgIconCache};
 use crate::gfx::{rgba, GpuContext};
 use crate::physics::{clamp01, lerp, smoothstep};
+use crate::plugin::{self as plugins, render as plugin_render, CallCtx};
+use wacisland_plugin_api::slot as plugin_slot;
 use crate::smtc::MediaSnapshot;
 use crate::toast::ToastNotification;
 use crate::xiaoyu::{XiaoyuChatWave, XiaoyuFrame, XiaoyuRenderer};
@@ -1727,6 +1729,7 @@ impl IslandRenderer {
         side_shape: Option<SideShape>,
         side_geometry: Option<&ID2D1Geometry>,
         liquid_glass_prepass: bool,
+        lyric_track: Option<&crate::lyrics::LyricTrack>,
     ) {
         self.sync_toast_bitmaps(dc, toast);
         self.cover_glow_transition = cover_transition;
@@ -1738,6 +1741,23 @@ impl IslandRenderer {
         self.accent_rgb = std::array::from_fn(|i| {
             lerp(NEUTRAL_ACCENT[i], self.target_accent_rgb[i], accent_reveal)
         });
+
+        let plugin_theme = crate::plugin::host::theme_for(cfg.is_dark_effective(), self.dpi / 96.0);
+        let plugin_ctx = CallCtx {
+            media,
+            lyric: lyric_track,
+            lyric_offset: cfg.lyrics_offset_secs,
+            spectrum: spectrum_levels,
+            theme: plugin_theme,
+            dpi: self.dpi / 96.0,
+            expanded: page_opacity > 0.5,
+            visible: true,
+            performance: cfg.performance_mode,
+        };
+        if plugins::ensure_active() {
+            plugin_render::sync_images(gpu, dc);
+            plugin_render::begin_frame();
+        }
 
         self.layout.pill = pill;
         self.layout.corner_radius = corner_r;
@@ -2181,7 +2201,29 @@ impl IslandRenderer {
                 renderer.draw_toast_content(dc, cfg, notif, pill);
                 return;
             }
-            if let Some(ref header) = side_header {
+
+            // 完整形态接管：插件负责整个胶囊内容。
+            if let Some((idx, rel)) =
+                plugin_render::claim(plugin_slot::FULL, &plugin_ctx, pill.w, pill.h)
+            {
+                if paint_plugin_slot(plugin_slot::FULL, idx, rel, pill, gpu, dc, &plugin_theme) {
+                    return;
+                }
+            }
+
+            // 待机态替换：仅在无媒体、无 Toast 且未展开时生效。
+            let idle_claim = if !media.has_session && panel_opacity <= 0.01 {
+                plugin_render::claim(plugin_slot::IDLE, &plugin_ctx, pill.w, pill.h)
+            } else {
+                None
+            };
+
+            if let Some((idx, rel)) = idle_claim {
+                let mut rel = rel;
+                rel.x = ((pill.w - rel.w) * 0.5).max(0.0);
+                rel.y = ((pill.h - rel.h) * 0.5).max(0.0);
+                paint_plugin_slot(plugin_slot::IDLE, idx, rel, pill, gpu, dc, &plugin_theme);
+            } else if let Some(ref header) = side_header {
                 renderer.draw_side_media_header(
                     dc,
                     cfg,
@@ -2273,6 +2315,44 @@ impl IslandRenderer {
                         pressed_target,
                     );
                 }
+            }
+
+            // 展开态附加面板。
+            if panel_opacity > 0.01 {
+                let avail_w = pill.w.max(1.0);
+                let avail_h = (pill.h * 0.55).max(24.0);
+                if let Some((idx, mut rel)) =
+                    plugin_render::claim(plugin_slot::EXPANDED_PANEL, &plugin_ctx, avail_w, avail_h)
+                {
+                    rel.y = (pill.h - rel.h - 8.0).max(0.0);
+                    rel.x = ((pill.w - rel.w) * 0.5).max(0.0);
+                    paint_plugin_slot(
+                        plugin_slot::EXPANDED_PANEL,
+                        idx,
+                        rel,
+                        pill,
+                        gpu,
+                        dc,
+                        &plugin_theme,
+                    );
+                }
+            }
+
+            // 常驻角落挂件。
+            if let Some((idx, rel)) =
+                plugin_render::claim(plugin_slot::CORNER, &plugin_ctx, pill.w, pill.h)
+            {
+                let mut rel = rel;
+                rel.h = rel.h.min(pill.h * 0.5).max(12.0);
+                // 有媒体且开启频谱时，为右侧可视化预留空间，避免挂件遮挡。
+                let right_reserve = if media.has_session && cfg.show_visualizer {
+                    30.0
+                } else {
+                    4.0
+                };
+                rel.x = (pill.w - rel.w - right_reserve).max(0.0);
+                rel.y = ((pill.h - rel.h) * 0.5).max(0.0);
+                paint_plugin_slot(plugin_slot::CORNER, idx, rel, pill, gpu, dc, &plugin_theme);
             }
         };
 
@@ -4289,4 +4369,28 @@ unsafe fn set_effect_u32(effect: &ID2D1Effect, prop: u32, val: u32) -> windows::
         windows::Win32::Graphics::Direct2D::D2D1_PROPERTY_TYPE_UINT32,
         &val.to_le_bytes(),
     )
+}
+
+/// 把槽位相对坐标转成画布绝对坐标并交给插件绘制。
+#[allow(clippy::too_many_arguments)]
+fn paint_plugin_slot(
+    slot_id: u32,
+    idx: usize,
+    rel: Rect,
+    pill: Rect,
+    gpu: &GpuContext,
+    dc: &ID2D1DeviceContext5,
+    theme: &wacisland_plugin_api::ThemeInfo,
+) -> bool {
+    let abs = Rect {
+        x: pill.x + rel.x,
+        y: pill.y + rel.y,
+        w: rel.w,
+        h: rel.h,
+    };
+    let painted = plugin_render::paint(idx, slot_id, gpu, dc, theme, abs);
+    if painted {
+        plugin_render::note(slot_id, idx, abs);
+    }
+    painted
 }

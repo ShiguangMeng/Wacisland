@@ -1,0 +1,63 @@
+{
+  "id": "com.wacisland.example.clock",
+  "name": "示例时钟",
+  "version": "1.0.0",
+  "author": "Wacisland",
+  "description": "待机态显示时间，角落显示脉搏点，展开时显示一行摘要；演示设置页与命中回调。",
+  "min_host": "0.5.0",
+  "capabilities": [
+    "config.read",
+    "config.write",
+    "island.ui",
+    "settings.ui",
+    "log",
+    "media.read",
+    "island.control"
+  ],
+  "ui": {
+    "slots": ["idle", "corner", "expanded_panel"],
+    "priority": 10
+  },
+  "settings": [
+    {
+      "type": "toggle",
+      "key": "show_seconds",
+      "label": "显示秒",
+      "description": "在待机时钟中包含秒数",
+      "default": true
+    },
+    {
+      "type": "slider",
+      "key": "font_size",
+      "label": "字号",
+      "description": "待机时间的字号（DIP）",
+      "min": 11.0,
+      "max": 22.0,
+      "step": 0.5,
+      "unit": "px",
+      "default": 14.0
+    },
+    {
+      "type": "dropdown",
+      "key": "clock_style",
+      "label": "时间格式",
+      "description": "点击切换 24 小时制与 12 小时制",
+      "options": [
+        { "value": "24h", "label": "24 小时制" },
+        { "value": "12h", "label": "12 小时制" }
+      ],
+      "default": "24h"
+    },
+    {
+      "type": "button",
+      "key": "refresh_now",
+      "label": "立即刷新",
+      "description": "请求宿主重绘一次灵动岛",
+      "style": "primary"
+    },
+    {
+      "type": "label",
+      "text": "点击待机时钟可在 12/24 小时制之间切换。"
+    }
+  ]
+}

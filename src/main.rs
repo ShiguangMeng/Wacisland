@@ -8,6 +8,7 @@ mod island;
 mod logger;
 mod lyrics;
 mod physics;
+mod plugin;
 mod settings;
 mod smtc;
 mod toast;
@@ -54,6 +55,7 @@ use crate::gfx::backdrop::CompositionHost;
 use crate::gfx::GpuContext;
 use crate::island::{IslandEvent, IslandWindow, TIMER_CURSOR_POLL_ID, TIMER_PERF_FRAME_ID};
 use crate::lyrics::{LyricController, LyricTrack, WM_APP_LYRICS_UPDATED};
+use crate::plugin::{self as plugins, host::HostAction};
 use crate::settings::{SettingsAction, SettingsWindow, SETTINGS_TELEMETRY_TIMER_ID};
 use crate::smtc::{SmtcController, WM_APP_SMTC_UPDATED};
 use crate::toast::{ToastController, WM_APP_TOAST_RECEIVED};
@@ -83,6 +85,8 @@ struct AppState {
     last_memory_trim_at: Instant,
     was_expanded: bool,
     was_toast_active: bool,
+    last_plugin_tick: Instant,
+    last_plugin_reload_check: Instant,
 }
 
 impl AppState {
@@ -92,6 +96,92 @@ impl AppState {
             Some(existing) if existing > target => existing,
             _ => target,
         });
+    }
+
+    fn handle_plugin_actions(&mut self) {
+        let actions = plugins::drain_actions();
+        if actions.is_empty() {
+            return;
+        }
+        let mut redraw = false;
+        for (id, action) in actions {
+            match action {
+                HostAction::Media(cmd, arg) => {
+                    if let Some(command) = plugins::host::decode_media_command(cmd, arg) {
+                        self.smtc.send(command);
+                    }
+                }
+                HostAction::SetExpanded(expanded) => {
+                    self.island.set_expanded(expanded);
+                    redraw = true;
+                }
+                HostAction::Toast { title, body } => {
+                    let notif = crate::toast::ToastNotification {
+                        id: 0,
+                        aumid: String::new(),
+                        launch: String::new(),
+                        activation_type: String::new(),
+                        app_name: "插件".into(),
+                        title,
+                        body,
+                        time_label: String::new(),
+                        avatar: None,
+                        avatar_circle: false,
+                        app_icon: None,
+                        received_at: Instant::now(),
+                    };
+                    self.island.show_toast(notif);
+                    redraw = true;
+                }
+                HostAction::RequestRedraw => {
+                    self.island.mark_dirty();
+                    redraw = true;
+                }
+                HostAction::SaveConfig { values } => {
+                    plugins::flush_settings(&id, values);
+                    self.cfg.plugins.settings = plugins::settings_all();
+                    self.cfg.save();
+                }
+                HostAction::ReloadSelf => {
+                    plugins::reload(&id);
+                    redraw = true;
+                }
+            }
+        }
+        if redraw {
+            let snap = self.smtc.snapshot();
+            self.island.mark_dirty();
+            render_island(
+                &mut self.island,
+                &self.gpu,
+                &self.cfg,
+                &snap,
+                &self.audio,
+                self.active_lyric.as_deref(),
+            );
+        }
+    }
+
+    fn poll_plugins(&mut self) {
+        let now = Instant::now();
+        if now.saturating_duration_since(self.last_plugin_tick) >= Duration::from_millis(100) {
+            let dt = now
+                .saturating_duration_since(self.last_plugin_tick)
+                .as_secs_f32()
+                .clamp(0.01, 0.5);
+            self.last_plugin_tick = now;
+            let theme = plugins::host::theme_for(self.cfg.is_dark_effective(), self.island.dpi_scale());
+            plugins::set_theme_ctx(theme, self.island.dpi_scale());
+            plugins::tick(dt);
+            self.handle_plugin_actions();
+        }
+        if now.saturating_duration_since(self.last_plugin_reload_check)
+            >= Duration::from_millis(900)
+        {
+            self.last_plugin_reload_check = now;
+            plugins::poll_hot_reload();
+            self.handle_plugin_actions();
+        }
     }
 
     fn maybe_trim_memory(&mut self, is_playing: bool) {
@@ -170,12 +260,19 @@ fn main() {
     let activate_msg = unsafe { RegisterWindowMessageW(w!("Wacisland_Activate_Settings_v1")) };
 
     // Bulletproof single-instance guard (handles both ERROR_ALREADY_EXISTS & ERROR_ACCESS_DENIED across elevation)
+    // `WACISLAND_DEV_INSTANCE=1` 让开发构建与已安装版本并行运行，便于插件联调。
+    let dev_instance = std::env::var_os("WACISLAND_DEV_INSTANCE").is_some();
+    let mutex_name = if dev_instance {
+        w!("Local\\Wacisland_SingleInstance_dev_v1")
+    } else {
+        w!("Local\\Wacisland_SingleInstance_v1")
+    };
     let _mutex = unsafe {
-        let mut m = CreateMutexW(None, false, w!("Local\\Wacisland_SingleInstance_v1"));
+        let mut m = CreateMutexW(None, false, mutex_name);
         let last_err = GetLastError();
         let already_running =
             m.is_err() || last_err == ERROR_ALREADY_EXISTS || last_err == ERROR_ACCESS_DENIED;
-        if already_running {
+        if already_running && !dev_instance {
             if started_at_sign_in {
                 CoUninitialize();
                 return;
@@ -233,7 +330,7 @@ fn main() {
             if let Ok(h) = m {
                 let _ = CloseHandle(h);
             }
-            m = CreateMutexW(None, false, w!("Local\\Wacisland_SingleInstance_v1"));
+            m = CreateMutexW(None, false, mutex_name);
         }
         m.ok()
     };
@@ -264,6 +361,9 @@ fn main() {
 
 fn run_app(activate_msg: u32, update_startup: &update::Startup) -> windows::core::Result<()> {
     let cfg = AppConfig::load();
+    plugins::load_settings(cfg.plugins.settings.clone());
+    plugins::init(plugins::loader::default_root());
+    plugins::start_enabled(&cfg.plugins.enabled);
     let gpu = GpuContext::new()?;
     logger::info(
         "GFX",
@@ -311,6 +411,8 @@ fn run_app(activate_msg: u32, update_startup: &update::Startup) -> windows::core
         last_memory_trim_at: Instant::now() - Duration::from_secs(30),
         was_expanded: false,
         was_toast_active: false,
+        last_plugin_tick: Instant::now(),
+        last_plugin_reload_check: Instant::now(),
     };
 
     let snap = state.smtc.snapshot();
@@ -634,6 +736,7 @@ unsafe extern "system" fn island_wndproc(
             }
             WM_TIMER => {
                 if wparam.0 == TIMER_CURSOR_POLL_ID {
+                    app.poll_plugins();
                     app.island.refresh_fullscreen(&app.cfg);
                     app.island.poll_cursor(&app.cfg);
                     app.island.poll_liquid_glass(&app.gpu, &app.cfg);
@@ -703,10 +806,12 @@ unsafe extern "system" fn island_wndproc(
                         sw.render(&app.gpu, &app.cfg, &snap, app.island.current_fps);
                     }
                 }
+                plugins::dispatch(crate::plugin::event::MEDIA_CHANGED, "{}", None);
                 app.schedule_memory_trim(6);
                 handled = true;
             }
             WM_APP_LYRICS_UPDATED => {
+                plugins::dispatch(crate::plugin::event::LYRICS_CHANGED, "{}", None);
                 app.active_lyric = app.lyrics.current_track();
                 let snap = app.smtc.snapshot();
                 app.island.mark_dirty();
@@ -731,6 +836,7 @@ unsafe extern "system" fn island_wndproc(
             }
             WM_SETTINGCHANGE => {
                 crate::gfx::refresh_system_theme();
+                plugins::dispatch(crate::plugin::event::THEME_CHANGED, "{}", None);
                 app.island.refresh_system_animation();
                 let snap = app.smtc.snapshot();
                 render_island(
@@ -751,6 +857,15 @@ unsafe extern "system" fn island_wndproc(
                 handled = true;
             }
             WM_LBUTTONUP => {
+                let scale = app.island.dpi_scale();
+                let lx = loword_i32(lparam) as f32 / scale;
+                let ly = hiword_i32(lparam) as f32 / scale;
+                if let Some((_, idx, action)) = plugins::render::hit(lx, ly) {
+                    plugins::run_action(idx, action);
+                    app.handle_plugin_actions();
+                    handled = true;
+                    return;
+                }
                 let snap = app.smtc.snapshot();
                 let ev = app.island.on_lbutton_up(
                     loword_i32(lparam),

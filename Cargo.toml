@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/wacisland-plugin-api"]
+resolver = "2"
+
 [package]
 name = "wacisland"
 version = "0.5.0"
@@ -13,6 +17,8 @@ path = "src/main.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+libloading = "0.8"
+wacisland-plugin-api = { path = "crates/wacisland-plugin-api" }
 windows-core = "0.58"
 windows = { version = "0.58", features = [
     "implement",

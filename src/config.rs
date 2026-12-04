@@ -140,6 +140,16 @@ pub enum LyricTransition {
     SlideWaveBlur,
 }
 
+/// 插件子系统的持久化状态。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginConfig {
+    /// 每插件的启用状态；缺省时使用清单声明。
+    pub enabled: BTreeMap<String, bool>,
+    /// 每插件的设置值，键为插件 id。
+    pub settings: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -191,6 +201,8 @@ pub struct AppConfig {
     pub lyrics_source_mode: LyricSourceMode,
     pub lyrics_manual_source: LyricSource,
     pub lyric_transition: LyricTransition,
+    #[serde(default)]
+    pub plugins: PluginConfig,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
@@ -247,6 +259,7 @@ impl Default for AppConfig {
             lyrics_source_mode: LyricSourceMode::Auto,
             lyrics_manual_source: LyricSource::QqMusic,
             lyric_transition: LyricTransition::SlideBlur,
+            plugins: PluginConfig::default(),
             extra: BTreeMap::new(),
         }
     }

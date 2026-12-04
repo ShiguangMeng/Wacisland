@@ -64,11 +64,13 @@ pub const SETTINGS_TELEMETRY_TIMER_ID: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
-    General = 4,
-    Appearance = 0,
-    Media = 1,
-    Layout = 2,
-    About = 3,
+    General,
+    Appearance,
+    Media,
+    Layout,
+    About,
+    /// 第 N 个已发现插件的独立设置页。
+    Plugin(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -584,6 +586,8 @@ pub enum ControlId {
     BtnOpenConfigDir,
     BtnOpenLogFile,
     BtnResetDefaults,
+    PluginEnabled(usize),
+    PluginSetting(usize, usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1014,6 +1018,70 @@ impl SettingsWindow {
             .map(|z| z.rect)
     }
 
+    fn apply_plugin_setting(&mut self, pi: usize, si: usize) -> bool {
+        use crate::plugin::manifest::SettingSpec;
+        let infos = crate::plugin::infos();
+        let Some(info) = infos.get(pi) else { return false };
+        let Some(spec) = info.settings.get(si) else { return false };
+        match spec {
+            SettingSpec::Toggle { .. } => {
+                let next = !crate::plugin::settings::as_bool(&info.id, spec);
+                crate::plugin::settings::update(&info.id, spec, serde_json::json!(next));
+                true
+            }
+            SettingSpec::Slider { .. } => {
+                self.dragging_slider = Some(ControlId::PluginSetting(pi, si));
+                false
+            }
+            SettingSpec::Dropdown { options, .. } => {
+                if options.is_empty() {
+                    return false;
+                }
+                let current = crate::plugin::settings::as_str(&info.id, spec);
+                let idx = options.iter().position(|o| o.value() == current).unwrap_or(0);
+                let next = options[(idx + 1) % options.len()].value().to_string();
+                crate::plugin::settings::update(
+                    &info.id,
+                    spec,
+                    serde_json::Value::String(next),
+                );
+                true
+            }
+            SettingSpec::Button { .. } => {
+                if let Some(key) = spec.key() {
+                    crate::plugin::set_plugin_setting(
+                        &info.id,
+                        key,
+                        serde_json::Value::String("click".into()),
+                    );
+                }
+                true
+            }
+            SettingSpec::Label { .. } => false,
+        }
+    }
+
+    fn drag_plugin_slider(&mut self, pi: usize, si: usize, ratio: f32) -> bool {
+        use crate::plugin::manifest::SettingSpec;
+        let infos = crate::plugin::infos();
+        let Some(info) = infos.get(pi) else { return false };
+        let Some(SettingSpec::Slider { min, max, step, .. }) = info.settings.get(si) else {
+            return false;
+        };
+        let target = min + (ratio as f64) * (max - min);
+        let value = crate::plugin::settings::snap(target, *min, *max, *step);
+        let current = crate::plugin::settings::as_f64(&info.id, info.settings.get(si).unwrap());
+        if (value - current).abs() < f64::EPSILON {
+            return false;
+        }
+        crate::plugin::settings::update(
+            &info.id,
+            info.settings.get(si).unwrap(),
+            serde_json::json!(value),
+        );
+        true
+    }
+
     pub fn on_mouse_move(
         &mut self,
         x_px: i32,
@@ -1028,7 +1096,11 @@ impl SettingsWindow {
             self.last_activity_at = Instant::now();
             if let Some(r) = self.slider_rect(sid) {
                 let ratio = clamp01((lx - r.x) / r.w.max(1.0));
-                if apply_slider_ratio(sid, ratio, cfg) {
+                if let ControlId::PluginSetting(pi, si) = sid {
+                    if self.drag_plugin_slider(pi, si, ratio) {
+                        return (SettingsAction::ConfigChanged, true);
+                    }
+                } else if apply_slider_ratio(sid, ratio, cfg) {
                     return (SettingsAction::ConfigChanged, true);
                 }
             }
@@ -1119,6 +1191,39 @@ impl SettingsWindow {
                 self.scroll_y = 0.0;
                 self.max_scroll_y = 0.0;
                 self.sync_telemetry_timer();
+                SettingsAction::None
+            }
+            ControlId::PluginEnabled(pi) => {
+                let infos = crate::plugin::infos();
+                if let Some(info) = infos.get(pi) {
+                    let next = !info.enabled;
+                    let id = info.id.clone();
+                    if crate::plugin::set_enabled(&id, next) {
+                        cfg.plugins.enabled.insert(id.clone(), next);
+                        cfg.save();
+                        logger::info(
+                            "PLUGIN",
+                            &format!("Plugin {} -> {}", id, if next { "enabled" } else { "disabled" }),
+                        );
+                        crate::plugin::dispatch(
+                            if next {
+                                crate::plugin::event::ENABLED
+                            } else {
+                                crate::plugin::event::DISABLED
+                            },
+                            "{}",
+                            None,
+                        );
+                        return SettingsAction::ConfigChanged;
+                    }
+                    self.general_error = Some("插件加载失败，请查看日志。");
+                }
+                SettingsAction::None
+            }
+            ControlId::PluginSetting(pi, si) => {
+                if self.apply_plugin_setting(pi, si) {
+                    return SettingsAction::ConfigChanged;
+                }
                 SettingsAction::None
             }
             ControlId::MaterialCard(mat) => {
@@ -1503,20 +1608,24 @@ impl SettingsWindow {
                 theme.text_muted,
             );
 
-            // Nav items (tight 32dp rows, 5dp radius)
-            let nav_items = [
-                (SettingsTab::General, IconKind::Settings, "通用设置"),
-                (SettingsTab::Appearance, IconKind::Sparkles, "外观与材质"),
-                (SettingsTab::Media, IconKind::Music, "媒体与待机"),
-                (SettingsTab::Layout, IconKind::Sliders, "布局与交互"),
-                (SettingsTab::About, IconKind::Cpu, "性能与关于"),
+            // Nav items: built-in pages first, then one entry per discovered plugin.
+            let mut nav_items: Vec<(SettingsTab, IconKind, String)> = vec![
+                (SettingsTab::General, IconKind::Settings, "通用设置".into()),
+                (SettingsTab::Appearance, IconKind::Sparkles, "外观与材质".into()),
+                (SettingsTab::Media, IconKind::Music, "媒体与待机".into()),
+                (SettingsTab::Layout, IconKind::Sliders, "布局与交互".into()),
+                (SettingsTab::About, IconKind::Cpu, "性能与关于".into()),
             ];
+            for (i, info) in crate::plugin::infos().iter().enumerate() {
+                nav_items.push((SettingsTab::Plugin(i), IconKind::Sparkles, info.name.clone()));
+            }
+            let nav_step = if nav_items.len() > 9 { 28.0 } else { 36.0 };
             for (i, (tab, icon, label)) in nav_items.iter().enumerate() {
                 let nr = Rect {
                     x: 8.0,
-                    y: 62.0 + (i as f32) * 36.0,
+                    y: 62.0 + (i as f32) * nav_step,
                     w: rail_w - 16.0,
-                    h: 32.0,
+                    h: nav_step - 4.0,
                 };
                 self.zones.push(HitZone {
                     id: ControlId::Nav(*tab),
@@ -1555,7 +1664,7 @@ impl SettingsWindow {
                 );
                 draw_text_s(
                     &self.dc,
-                    label,
+                    label.as_str(),
                     &self.fmt_nav,
                     Rect {
                         x: nr.x + 34.0,
@@ -1690,6 +1799,9 @@ impl SettingsWindow {
                     self.max_scroll_y = 0.0;
                     self.scroll_y = 0.0;
                     self.render_layout_tab(content_x, content_w, cfg, &theme);
+                }
+                SettingsTab::Plugin(pi) => {
+                    self.render_plugin_tab(pi, content_x, content_w, &theme);
                 }
                 SettingsTab::About => {
                     self.max_scroll_y = 0.0;
@@ -3020,6 +3132,358 @@ impl SettingsWindow {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// 插件独立设置页：启用开关 + 由清单 schema 生成的控件。
+    fn render_plugin_tab(&mut self, pi: usize, cx: f32, cw: f32, theme: &Theme) {
+        let infos = crate::plugin::infos();
+        let Some(info) = infos.get(pi).cloned() else {
+            draw_text_s(
+                &self.dc,
+                "插件已卸载",
+                &self.fmt_page_title,
+                Rect { x: cx, y: 16.0, w: cw, h: 24.0 },
+                theme.text_primary,
+            );
+            self.max_scroll_y = 0.0;
+            self.scroll_y = 0.0;
+            return;
+        };
+
+        draw_text_s(
+            &self.dc,
+            &info.name,
+            &self.fmt_page_title,
+            Rect { x: cx, y: 16.0, w: cw, h: 24.0 },
+            theme.text_primary,
+        );
+        let author = if info.author.trim().is_empty() {
+            "未知作者"
+        } else {
+            info.author.as_str()
+        };
+        let status = if info.loaded { "运行中" } else { "未加载" };
+        draw_text_s(
+            &self.dc,
+            &format!("v{} · {} · {}", info.version, author, status),
+            &self.fmt_row_sub,
+            Rect { x: cx, y: 42.0, w: cw, h: 16.0 },
+            theme.text_muted,
+        );
+
+        let row_h = 44.0;
+        let view_top = 62.0;
+        let view_h = SETTINGS_H_DIP - 8.0 - view_top;
+        let setting_rows = info.settings.len() as f32;
+        let content_total_h = row_h + 12.0 + row_h * setting_rows.max(1.0);
+        self.max_scroll_y = (content_total_h - view_h).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
+
+        let clip_rect = D2D_RECT_F {
+            left: cx - 6.0,
+            top: view_top,
+            right: SETTINGS_W_DIP,
+            bottom: SETTINGS_H_DIP,
+        };
+        unsafe {
+            self.dc
+                .PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+
+        let y0 = view_top - self.scroll_y;
+
+        // 启用开关与插件来源。
+        let card = Rect { x: cx, y: y0, w: cw, h: row_h };
+        draw_card(&self.dc, card, theme);
+        let description = if info.description.trim().is_empty() {
+            "该插件未提供描述".to_string()
+        } else {
+            info.description.clone()
+        };
+        let description: String = description.chars().take(46).collect();
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            card,
+            IconKind::Layers,
+            "启用插件",
+            &description,
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            88.0,
+        );
+        let toggle = Rect {
+            x: card.x + card.w - 78.0,
+            y: card.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        let enabled_id = ControlId::PluginEnabled(pi);
+        self.zones.push(HitZone { id: enabled_id, rect: toggle });
+        if toggle.y + toggle.h > view_top && toggle.y < SETTINGS_H_DIP {
+            draw_toggle(
+                &self.dc,
+                toggle,
+                info.enabled,
+                self.hovered == Some(enabled_id),
+                theme,
+            );
+        }
+
+        if let Some(err) = &info.error {
+            draw_text_s(
+                &self.dc,
+                &format!("错误：{}", err.chars().take(72).collect::<String>()),
+                &self.fmt_row_sub,
+                Rect { x: cx + 4.0, y: card.y + card.h + 2.0, w: cw - 8.0, h: 14.0 },
+                theme.text_muted,
+            );
+        }
+
+        let list_top = card.y + card.h + if info.error.is_some() { 18.0 } else { 12.0 };
+
+        if info.settings.is_empty() {
+            let empty = Rect { x: cx, y: list_top, w: cw, h: row_h };
+            draw_card(&self.dc, empty, theme);
+            draw_text_s(
+                &self.dc,
+                "该插件未声明设置项",
+                &self.fmt_row_sub,
+                Rect { x: empty.x + 14.0, y: empty.y, w: empty.w - 28.0, h: empty.h },
+                theme.text_muted,
+            );
+        } else {
+            let card2 = Rect {
+                x: cx,
+                y: list_top,
+                w: cw,
+                h: row_h * setting_rows,
+            };
+            draw_card(&self.dc, card2, theme);
+            for (si, spec) in info.settings.iter().enumerate() {
+                let row = Rect {
+                    x: card2.x,
+                    y: card2.y + row_h * si as f32,
+                    w: card2.w,
+                    h: row_h,
+                };
+                if si > 0 {
+                    self.draw_divider(card2.x + 12.0, row.y, card2.w - 24.0, theme);
+                }
+                self.draw_plugin_setting_row(pi, si, &info, spec, row, row_h, theme, view_top);
+            }
+        }
+
+        unsafe {
+            self.dc.PopAxisAlignedClip();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_plugin_setting_row(
+        &mut self,
+        pi: usize,
+        si: usize,
+        info: &crate::plugin::PluginInfo,
+        spec: &crate::plugin::manifest::SettingSpec,
+        row: Rect,
+        row_h: f32,
+        theme: &Theme,
+        clip_top: f32,
+    ) {
+        use crate::plugin::manifest::SettingSpec;
+        let id = ControlId::PluginSetting(pi, si);
+        let hovered = self.hovered == Some(id);
+        let visible = row.y + row.h > clip_top && row.y < SETTINGS_H_DIP;
+
+        match spec {
+            SettingSpec::Toggle { label, description, .. } => {
+                if !visible {
+                    return;
+                }
+                draw_setting_row_header(
+                    &self.dc,
+                    &mut self.svg,
+                    row,
+                    IconKind::Sparkles,
+                    label,
+                    description,
+                    theme,
+                    &self.fmt_row_title,
+                    &self.fmt_row_sub,
+                    88.0,
+                );
+                let toggle = Rect {
+                    x: row.x + row.w - 78.0,
+                    y: row.y + (row_h - 20.0) * 0.5,
+                    w: 38.0,
+                    h: 20.0,
+                };
+                self.zones.push(HitZone { id, rect: toggle });
+                draw_toggle(
+                    &self.dc,
+                    toggle,
+                    crate::plugin::settings::as_bool(&info.id, spec),
+                    hovered,
+                    theme,
+                );
+            }
+            SettingSpec::Slider { label, description, min, max, step, unit, .. } => {
+                if !visible {
+                    return;
+                }
+                let value = crate::plugin::settings::as_f64(&info.id, spec);
+                draw_setting_row_header(
+                    &self.dc,
+                    &mut self.svg,
+                    row,
+                    IconKind::Sliders,
+                    label,
+                    description,
+                    theme,
+                    &self.fmt_row_title,
+                    &self.fmt_row_sub,
+                    220.0,
+                );
+                let track = Rect {
+                    x: row.x + row.w - 186.0,
+                    y: row.y + row_h * 0.5 - 2.0,
+                    w: 122.0,
+                    h: 4.0,
+                };
+                let ratio = if (max - min).abs() > f64::EPSILON {
+                    (((value - min) / (max - min)) as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                fill_rr(&self.dc, track, 2.0, theme.pill_bg);
+                let filled = Rect { w: (track.w * ratio).max(2.0), ..track };
+                fill_rr(&self.dc, filled, 2.0, theme.text_secondary);
+                let knob = Rect {
+                    x: track.x + track.w * ratio - 5.0,
+                    y: track.y - 3.0,
+                    w: 10.0,
+                    h: 10.0,
+                };
+                fill_rr(&self.dc, knob, 5.0, theme.text_primary);
+                draw_text_s(
+                    &self.dc,
+                    &format!(
+                        "{}{}",
+                        crate::plugin::settings::format_number(value, *step),
+                        unit
+                    ),
+                    &self.fmt_row_sub,
+                    Rect { x: track.x + track.w + 10.0, y: row.y, w: 48.0, h: row_h },
+                    theme.text_secondary,
+                );
+                self.zones.push(HitZone {
+                    id,
+                    rect: Rect {
+                        x: track.x - 6.0,
+                        y: row.y + 8.0,
+                        w: track.w + 12.0,
+                        h: row_h - 16.0,
+                    },
+                });
+            }
+            SettingSpec::Dropdown { label, description, options, .. } => {
+                if !visible {
+                    return;
+                }
+                let current = crate::plugin::settings::as_str(&info.id, spec);
+                let shown = options
+                    .iter()
+                    .find(|o| o.value() == current)
+                    .map(|o| o.label().to_string())
+                    .unwrap_or_else(|| current.clone());
+                draw_setting_row_header(
+                    &self.dc,
+                    &mut self.svg,
+                    row,
+                    IconKind::Settings,
+                    label,
+                    description,
+                    theme,
+                    &self.fmt_row_title,
+                    &self.fmt_row_sub,
+                    190.0,
+                );
+                let chip = Rect {
+                    x: row.x + row.w - 176.0,
+                    y: row.y + (row_h - 26.0) * 0.5,
+                    w: 136.0,
+                    h: 26.0,
+                };
+                fill_rr(&self.dc, chip, 5.0, if hovered { theme.hover_bg } else { theme.pill_bg });
+                stroke_rr(&self.dc, chip, 5.0, 1.0, theme.card_border);
+                draw_text_s(
+                    &self.dc,
+                    &shown,
+                    &self.fmt_row_sub,
+                    Rect { x: chip.x + 9.0, y: chip.y, w: chip.w - 22.0, h: chip.h },
+                    theme.text_secondary,
+                );
+                self.svg.draw(
+                    &self.dc,
+                    IconKind::ChevronDown,
+                    chip.x + chip.w - 12.0,
+                    chip.y + chip.h * 0.5,
+                    9.0,
+                    theme.icon_muted,
+                    0.9,
+                );
+                self.zones.push(HitZone { id, rect: chip });
+            }
+            SettingSpec::Button { label, description, style, .. } => {
+                if !visible {
+                    return;
+                }
+                draw_setting_row_header(
+                    &self.dc,
+                    &mut self.svg,
+                    row,
+                    IconKind::Reset,
+                    label,
+                    description,
+                    theme,
+                    &self.fmt_row_title,
+                    &self.fmt_row_sub,
+                    130.0,
+                );
+                let button = Rect {
+                    x: row.x + row.w - 112.0,
+                    y: row.y + (row_h - 28.0) * 0.5,
+                    w: 100.0,
+                    h: 28.0,
+                };
+                self.zones.push(HitZone { id, rect: button });
+                draw_action_button(
+                    &self.dc,
+                    &mut self.svg,
+                    button,
+                    IconKind::Reset,
+                    "执行",
+                    style == "primary",
+                    hovered,
+                    theme,
+                    &self.fmt_btn,
+                );
+            }
+            SettingSpec::Label { text } => {
+                if !visible {
+                    return;
+                }
+                draw_text_s(
+                    &self.dc,
+                    text,
+                    &self.fmt_row_sub,
+                    Rect { x: row.x + 14.0, y: row.y, w: row.w - 28.0, h: row.h },
+                    theme.text_muted,
+                );
+            }
+        }
+    }
+
     fn render_about_tab(
         &mut self,
         cx: f32,

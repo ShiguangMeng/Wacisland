@@ -47,6 +47,7 @@ use crate::island::renderer::{
 use crate::logger;
 use crate::lyrics::{track_key_matches, LyricDisplayCue, LyricTimeline, LyricTrack};
 use crate::physics::{clamp01, Spring};
+use crate::plugin::{self as plugins, CallCtx};
 use crate::xiaoyu::{
     XiaoyuController, XIAOYU_COMPACT_H, XIAOYU_COMPACT_REST_W, XIAOYU_EXPANDED_H,
 };
@@ -599,6 +600,11 @@ impl IslandWindow {
             self.dirty = true;
         }
         taken
+    }
+
+    /// 插件按 DIP 绘制，需要当前 DPI 比例用于坐标换算。
+    pub fn dpi_scale(&self) -> f32 {
+        (self.dpi / 96.0).max(0.5)
     }
 
     pub fn mark_dirty(&mut self) {
@@ -1551,7 +1557,7 @@ impl IslandWindow {
             self.dirty = true;
         }
 
-        let (compact_width, compact_height, compact_radius) = if side_mode {
+        let (mut compact_width, mut compact_height, compact_radius) = if side_mode {
             (
                 MINI_SIZE,
                 side::compact_height(media.has_session && cfg.show_visualizer),
@@ -1599,6 +1605,33 @@ impl IslandWindow {
         } else {
             idle_pill_dimensions(cfg)
         };
+        // 完整形态接管插件可请求自有胶囊尺寸；未指定尺寸时沿用宿主布局。
+        if !side_mode && !self.expanded && plugins::has_slot(wacisland_plugin_api::slot::FULL) {
+            let theme = plugins::host::theme_for(cfg.is_dark_effective(), self.dpi / 96.0);
+            let pctx = CallCtx {
+                media,
+                lyric: lyric_track,
+                lyric_offset: cfg.lyrics_offset_secs,
+                spectrum: spectrum_levels,
+                theme,
+                dpi: self.dpi / 96.0,
+                expanded: false,
+                visible: self.is_visible,
+                performance: cfg.performance_mode,
+            };
+            if let Some(claim) = plugins::claim_slot(
+                wacisland_plugin_api::slot::FULL,
+                &pctx,
+                mon_w_dip,
+                XIAOYU_EXPANDED_H.max(72.0),
+            ) {
+                if claim.layout.width > 0.0 && claim.layout.height > 0.0 {
+                    compact_width = claim.layout.width.clamp(72.0, (mon_w_dip - 24.0).max(72.0));
+                    compact_height = claim.layout.height.clamp(28.0, 140.0);
+                }
+            }
+        }
+
         let side_media_expanded =
             side_mode && self.expanded && media.has_session && self.active_toast.is_none();
         let side_canvas_limit = if side_mode {
@@ -1924,6 +1957,7 @@ impl IslandWindow {
             side_shape,
             self.side_outline.as_ref().map(|(_, geometry)| geometry),
             liquid_glass_prepass,
+            lyric_track,
         );
 
         // Non-blocking Present(0, 0) for CreateSwapChainForComposition:

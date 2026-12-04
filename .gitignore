@@ -3,3 +3,7 @@
 /.workbuddy/
 *.pdb
 wacisland.json
+
+# 示例插件使用独立 workspace，产物不入库
+/examples/*/target/
+/examples/*/Cargo.lock
