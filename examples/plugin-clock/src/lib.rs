@@ -187,6 +187,8 @@ unsafe extern "C" fn plugin_slot_layout(
                 (16.0_f32.min(avail_w), 16.0_f32.min(avail_h))
             }
             slot::EXPANDED_PANEL => (avail_w.max(120.0), 24.0_f32.min(avail_h)),
+            // 完整形态接管：自行决定胶囊尺寸（宿主钳制在 72–屏幕宽、28–140 DIP）。
+            slot::FULL => (220.0_f32.min(avail_w), 56.0_f32.min(avail_h.max(56.0))),
             _ => return 0,
         };
         *out = SlotLayout {
@@ -251,6 +253,43 @@ unsafe extern "C" fn plugin_slot_paint(
                 );
                 1
             }
+            slot::FULL => {
+                (draw.fill_rrect)(
+                    draw.ctx,
+                    x,
+                    y,
+                    w,
+                    h,
+                    14.0,
+                    color::with_alpha(theme.surface, 0.92),
+                );
+                let label = clock_text();
+                (draw.text)(
+                    draw.ctx,
+                    BorrowedStr::new(&label),
+                    x,
+                    y + 4.0,
+                    w,
+                    h * 0.5,
+                    18.0,
+                    text::WEIGHT_SEMIBOLD,
+                    theme.text_primary,
+                    text::ALIGN_CENTER,
+                );
+                (draw.text)(
+                    draw.ctx,
+                    BorrowedStr::new("完整形态接管 · 点击展开"),
+                    x,
+                    y + h * 0.5,
+                    w,
+                    h * 0.5 - 4.0,
+                    10.0,
+                    text::WEIGHT_REGULAR,
+                    theme.text_muted,
+                    text::ALIGN_CENTER,
+                );
+                1
+            }
             slot::EXPANDED_PANEL => {
                 let is_playing = host()
                     .map(|api| {
@@ -300,6 +339,7 @@ unsafe extern "C" fn plugin_slot_hit(slot_id: u32, x: f32, y: f32) -> u32 {
                     0
                 }
             }
+            slot::FULL => 3,
             _ => 0,
         }
     })
@@ -320,6 +360,14 @@ unsafe extern "C" fn plugin_action(action: u32) -> i32 {
                         BorrowedStr::new(value),
                     );
                     (api.request_redraw)(api.ctx);
+                }
+                status::OK
+            }
+            3 => {
+                // 完整形态接管：切换展开状态。
+                if let Some(api) = host() {
+                    let expanded = (api.island_state)(api.ctx) & 1;
+                    (api.island_set_expanded)(api.ctx, if expanded == 0 { 1 } else { 0 });
                 }
                 status::OK
             }

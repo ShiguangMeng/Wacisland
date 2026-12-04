@@ -98,7 +98,8 @@ DLL 导出的 `wacisland_plugin_manifest`。
 | `CORNER` | 始终（媒体播放时自动为右侧频谱留 30 DIP） | 右对齐、垂直居中 |
 | `FULL` | 未展开时整块接管 | 插件返回的 `width`/`height` 决定胶囊尺寸，宿主钳制在 72–屏幕宽、28–140 DIP |
 
-`FULL` 槽返回 `width`/`height` 为 0 时视为不接管。
+`FULL` 槽返回 `width`/`height` 为 0 时视为不接管。示例插件已实现 `FULL` 分支，
+把 `manifest.json` 的 `ui.slots` 改为 `["full"]` 重新部署即可体验整块接管。
 
 命中测试通过 `slot_hit`：宿主先按槽位矩形裁剪，再传入**相对该矩形的局部坐标**；
 返回值是非零动作 id，宿主随即调用 `action(id)`。
