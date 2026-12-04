@@ -1,6 +1,7 @@
 mod region;
 pub mod renderer;
 mod side;
+mod strip;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -363,6 +364,8 @@ pub struct IslandWindow {
     lyric_countdown_remaining: f32,
     canvas_shrink_eligible_at: Option<Instant>,
     xiaoyu: XiaoyuController,
+    /// 收起态信息栏布局（覆盖层，None 表示使用单内容布局）。
+    strip_frame: Option<strip::Strip>,
 }
 
 impl IslandWindow {
@@ -572,6 +575,7 @@ impl IslandWindow {
                 lyric_countdown_remaining: 0.0,
                 canvas_shrink_eligible_at: None,
                 xiaoyu,
+                strip_frame: None,
             })
         }
     }
@@ -1314,6 +1318,171 @@ impl IslandWindow {
     /// Renders one frame.
     /// - In Standard Mode (`!cfg.performance_mode`): runs uncapped at monitor-native VSync (`Present(1, 0)`).
     /// - In Performance Mode (`cfg.performance_mode`): uses gentle 30 FPS timer pacing.
+    /// 构建收起态信息栏。任何环节为空时返回 None，由调用方回退到单内容布局。
+    fn build_strip(
+        &mut self,
+        gpu: &GpuContext,
+        cfg: &AppConfig,
+        media: &MediaSnapshot,
+        spectrum: [f32; SPECTRUM_BANDS],
+        lyric_track: Option<&LyricTrack>,
+    ) -> Option<strip::Strip> {
+        use crate::config::strip_ids;
+        if !cfg.compact_strip.enabled || self.expanded || self.active_toast.is_some() {
+            return None;
+        }
+        let vertical = cfg.island_position.is_side();
+        let lyric_text = match (&self.lyric_current, cfg.lyrics_enabled) {
+            (LyricSlotOwned::Text(text), true) if media.has_session && !text.trim().is_empty() => {
+                Some(text.clone())
+            }
+            _ => None,
+        };
+
+        let infos = crate::plugin::infos();
+        let mut known = vec![
+            strip_ids::MEDIA.to_string(),
+            strip_ids::LYRICS.to_string(),
+            strip_ids::CLOCK.to_string(),
+        ];
+        for info in &infos {
+            if info.enabled && info.slots.contains(&wacisland_plugin_api::slot::IDLE) {
+                known.push(strip_ids::plugin(&info.id));
+            }
+        }
+        let order = cfg.compact_strip.resolved_order(&known);
+        let spacing = cfg.compact_strip.spacing;
+
+        let plugin_ctx = CallCtx {
+            media,
+            lyric: lyric_track,
+            lyric_offset: cfg.lyrics_offset_secs,
+            spectrum,
+            theme: crate::plugin::host::theme_for(cfg.is_dark_effective(), self.dpi / 96.0),
+            dpi: self.dpi / 96.0,
+            expanded: false,
+            visible: self.is_visible,
+            performance: cfg.performance_mode,
+        };
+
+        let mut items: Vec<strip::Measured> = Vec::new();
+        for id in order {
+            if cfg.compact_strip.is_disabled(&id) {
+                continue;
+            }
+            if id == strip_ids::MEDIA {
+                if !media.has_session {
+                    continue;
+                }
+                let title = if media.title.trim().is_empty() {
+                    media.artist_or_album().to_string()
+                } else {
+                    media.title.clone()
+                };
+                let width = if vertical {
+                    strip::SIDE_W
+                } else {
+                    let title_w = self
+                        .renderer
+                        .measure_compact_title_width(gpu, &title)
+                        .min(220.0);
+                    strip::GLYPH
+                        + 6.0
+                        + title_w
+                        + if cfg.compact_strip.media_spectrum {
+                            31.0
+                        } else {
+                            0.0
+                        }
+                        + 4.0
+                };
+                items.push(strip::Measured {
+                    id,
+                    kind: strip::SegmentKind::Media,
+                    width,
+                    text: title,
+                });
+            } else if id == strip_ids::LYRICS {
+                let Some(text) = lyric_text.clone() else {
+                    continue;
+                };
+                let width = if vertical {
+                    strip::SIDE_W
+                } else {
+                    self.renderer
+                        .measure_compact_lyric_width(gpu, &text)
+                        .min(260.0)
+                        + 8.0
+                };
+                items.push(strip::Measured {
+                    id,
+                    kind: strip::SegmentKind::Lyrics,
+                    width,
+                    text,
+                });
+            } else if id == strip_ids::CLOCK {
+                let st = unsafe { GetLocalTime() };
+                let clock = if vertical {
+                    // 侧边宽度仅 28 DIP，只保留小时，展开后可看完整时间。
+                    format!("{:02}", st.wHour)
+                } else if cfg.use_24h_time {
+                    format!("{:02}:{:02}", st.wHour, st.wMinute)
+                } else {
+                    let suffix = if st.wHour < 12 { "AM" } else { "PM" };
+                    let hour = match st.wHour % 12 {
+                        0 => 12,
+                        v => v,
+                    };
+                    format!("{}:{:02} {}", hour, st.wMinute, suffix)
+                };
+                items.push(strip::Measured {
+                    id,
+                    kind: strip::SegmentKind::Clock,
+                    width: if vertical {
+                        strip::SIDE_W
+                    } else if cfg.use_24h_time {
+                        44.0
+                    } else {
+                        62.0
+                    },
+                    text: clock,
+                });
+            } else if let Some(pid) = id.strip_prefix("plugin:") {
+                let Some(info) = infos.iter().find(|p| p.id == pid) else {
+                    continue;
+                };
+                let _ = info;
+                if let Some(claim) = crate::plugin::claim_slot(
+                    wacisland_plugin_api::slot::IDLE,
+                    &plugin_ctx,
+                    if vertical { strip::SIDE_W } else { 420.0 },
+                    strip::ROW_H,
+                ) {
+                    let width = if vertical {
+                        strip::SIDE_W
+                    } else {
+                        claim.layout.width.clamp(24.0, 420.0)
+                    };
+                    items.push(strip::Measured {
+                        id,
+                        kind: strip::SegmentKind::Plugin(claim.idx),
+                        width,
+                        text: String::new(),
+                    });
+                }
+            }
+        }
+
+        if items.is_empty() {
+            return None;
+        }
+        Some(if vertical {
+            strip::layout_vertical(items, spacing)
+        } else {
+            strip::layout_horizontal(items, spacing)
+        })
+    }
+
     pub fn tick_and_render(
         &mut self,
         gpu: &GpuContext,
@@ -1557,7 +1726,25 @@ impl IslandWindow {
             self.dirty = true;
         }
 
-        let (mut compact_width, mut compact_height, compact_radius) = if side_mode {
+        self.strip_frame =
+            self.build_strip(gpu, cfg, media, spectrum_levels, lyric_track);
+        let strip_active = self
+            .strip_frame
+            .as_ref()
+            .is_some_and(|strip| !strip.is_empty());
+
+        let (mut compact_width, mut compact_height, compact_radius) = if let Some(strip) = self
+            .strip_frame
+            .as_ref()
+            .filter(|strip| !strip.is_empty())
+        {
+            if side_mode {
+                (strip.width, strip.height, MINI_RADIUS)
+            } else {
+                let h = strip.height.max(26.0);
+                (strip.width, h, h * 0.5)
+            }
+        } else if side_mode {
             (
                 MINI_SIZE,
                 side::compact_height(media.has_session && cfg.show_visualizer),
@@ -1606,7 +1793,11 @@ impl IslandWindow {
             idle_pill_dimensions(cfg)
         };
         // 完整形态接管插件可请求自有胶囊尺寸；未指定尺寸时沿用宿主布局。
-        if !side_mode && !self.expanded && plugins::has_slot(wacisland_plugin_api::slot::FULL) {
+        if !strip_active
+            && !side_mode
+            && !self.expanded
+            && plugins::has_slot(wacisland_plugin_api::slot::FULL)
+        {
             let theme = plugins::host::theme_for(cfg.is_dark_effective(), self.dpi / 96.0);
             let pctx = CallCtx {
                 media,
@@ -1629,6 +1820,13 @@ impl IslandWindow {
                     compact_width = claim.layout.width.clamp(72.0, (mon_w_dip - 24.0).max(72.0));
                     compact_height = claim.layout.height.clamp(28.0, 140.0);
                 }
+            }
+        }
+
+        if side_mode && strip_active && !self.expanded {
+            let need_h = (compact_height + 24.0).max(SIDE_CANVAS_H);
+            if (self.canvas_h_dip - need_h).abs() > 1.0 {
+                self.resize_surface(gpu, self.dpi, self.canvas_w_dip, need_h);
             }
         }
 
@@ -1924,6 +2122,7 @@ impl IslandWindow {
             None
         };
 
+        let strip_snapshot = self.strip_frame.clone();
         // 2. Render Direct2D GPU foreground + real WASAPI spectrum + blur morph transitions
         self.renderer.render(
             gpu,
@@ -1958,6 +2157,7 @@ impl IslandWindow {
             self.side_outline.as_ref().map(|(_, geometry)| geometry),
             liquid_glass_prepass,
             lyric_track,
+            strip_snapshot.as_ref().filter(|strip| !strip.is_empty()),
         );
 
         // Non-blocking Present(0, 0) for CreateSwapChainForComposition:

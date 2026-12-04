@@ -188,6 +188,25 @@ let need = (api.config_get)(api.ctx, BorrowedStr::new("font_size"), out.as_mut_p
 因此插件应保证 `shutdown` 释放全部资源、`state_export` 输出自包含 JSON。
 修改清单后同样会被重载（清单随 DLL 一起重新解析）。
 
+## 9.5 收起态信息栏
+
+宿主可以把多个内容段拼成一条收起态胶囊（顶/底横向，左/右纵向）。参与拼接的内容段：
+
+| 段 id | 来源 | 说明 |
+| --- | --- | --- |
+| `builtin.media` | 内置 | 封面 + 歌名（可含频谱） |
+| `builtin.lyrics` | 内置 | 当前歌词行 |
+| `builtin.clock` | 内置 | 时间 |
+| `plugin:<id>` | 插件 | 该插件的 `IDLE` 槽 |
+
+插件侧要点：
+
+- `slot_layout(IDLE, avail_w, avail_h, ...)` 的 `avail_w` 在顶/底为 420，在左/右为 28。
+  请按传入宽度自适应；建议 `avail_w < 60` 时退化为图标或状态点，否则内容会被裁切。
+- 顺序与开关由用户在「设置 → 布局与交互 → 收起态信息栏」调整，插件无需声明顺序。
+- 段被关闭后宿主不再调用该插件的 `slot_layout` / `slot_paint`。
+- 媒体段之外的内容都不参与模糊过渡，应保持轻量绘制。
+
 ## 10. 稳定性约定
 
 - 每个回调都会被宿主包裹 SEH；插件内部请自行 `catch_unwind`，避免 panic 越过 FFI。

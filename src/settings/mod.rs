@@ -588,6 +588,12 @@ pub enum ControlId {
     BtnResetDefaults,
     PluginEnabled(usize),
     PluginSetting(usize, usize),
+    StripEnabled,
+    StripMediaSpectrum,
+    StripItem(usize),
+    StripItemToggle(usize),
+    StripUp(usize),
+    StripDown(usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -639,6 +645,7 @@ pub struct SettingsWindow {
     open_dropdown: Option<(DropdownKind, Rect)>,
     smtc_session_choices: Vec<(String, String)>,
     reset_confirm_pending: bool,
+    dragging_strip: Option<usize>,
     last_dark_applied: bool,
     last_activity_at: Instant,
     last_tele_ws_tenth: u32,
@@ -837,6 +844,7 @@ impl SettingsWindow {
                 open_dropdown: None,
                 smtc_session_choices: Vec::new(),
                 reset_confirm_pending: false,
+                dragging_strip: None,
                 last_dark_applied: is_dark,
                 last_activity_at: Instant::now(),
                 last_tele_ws_tenth: 0,
@@ -1018,6 +1026,47 @@ impl SettingsWindow {
             .map(|z| z.rect)
     }
 
+    fn strip_row_at(&self, y: f32) -> Option<usize> {
+        self.zones
+            .iter()
+            .find_map(|z| {
+                if let ControlId::StripItem(i) = z.id {
+                    if y >= z.rect.y && y <= z.rect.y + z.rect.h {
+                        return Some(i);
+                    }
+                }
+                None
+            })
+    }
+
+    fn move_strip_item(&mut self, cfg: &mut AppConfig, from: usize, to: usize) -> bool {
+        let mut items: Vec<String> = strip_entries(cfg)
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        if from >= items.len() || to >= items.len() || from == to {
+            return false;
+        }
+        let moved = items.remove(from);
+        items.insert(to, moved);
+        cfg.compact_strip.order = items;
+        true
+    }
+
+    fn toggle_strip_item(&mut self, cfg: &mut AppConfig, index: usize) -> bool {
+        let Some((id, _, enabled)) = strip_entries(cfg).into_iter().nth(index) else {
+            return false;
+        };
+        if enabled {
+            if !cfg.compact_strip.disabled.iter().any(|d| d == &id) {
+                cfg.compact_strip.disabled.push(id);
+            }
+        } else {
+            cfg.compact_strip.disabled.retain(|d| d != &id);
+        }
+        true
+    }
+
     fn apply_plugin_setting(&mut self, pi: usize, si: usize) -> bool {
         use crate::plugin::manifest::SettingSpec;
         let infos = crate::plugin::infos();
@@ -1091,6 +1140,18 @@ impl SettingsWindow {
         let scale = self.dpi / 96.0;
         let lx = x_px as f32 / scale;
         let ly = y_px as f32 / scale;
+
+        if let Some(from) = self.dragging_strip {
+            self.last_activity_at = Instant::now();
+            if let Some(target) = self.strip_row_at(ly) {
+                if target != from && self.move_strip_item(cfg, from, target) {
+                    cfg.save();
+                    self.dragging_strip = Some(target);
+                    return (SettingsAction::ConfigChanged, true);
+                }
+            }
+            return (SettingsAction::None, false);
+        }
 
         if let Some(sid) = self.dragging_slider {
             self.last_activity_at = Instant::now();
@@ -1222,6 +1283,44 @@ impl SettingsWindow {
             }
             ControlId::PluginSetting(pi, si) => {
                 if self.apply_plugin_setting(pi, si) {
+                    return SettingsAction::ConfigChanged;
+                }
+                SettingsAction::None
+            }
+            ControlId::StripEnabled => {
+                cfg.compact_strip.enabled = !cfg.compact_strip.enabled;
+                cfg.save();
+                SettingsAction::ConfigChanged
+            }
+            ControlId::StripMediaSpectrum => {
+                cfg.compact_strip.media_spectrum = !cfg.compact_strip.media_spectrum;
+                cfg.save();
+                SettingsAction::ConfigChanged
+            }
+            ControlId::StripItem(i) => {
+                self.dragging_strip = Some(i);
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+                SettingsAction::None
+            }
+            ControlId::StripItemToggle(i) => {
+                if self.toggle_strip_item(cfg, i) {
+                    cfg.save();
+                    return SettingsAction::ConfigChanged;
+                }
+                SettingsAction::None
+            }
+            ControlId::StripUp(i) => {
+                if i > 0 && self.move_strip_item(cfg, i, i - 1) {
+                    cfg.save();
+                    return SettingsAction::ConfigChanged;
+                }
+                SettingsAction::None
+            }
+            ControlId::StripDown(i) => {
+                if self.move_strip_item(cfg, i, i + 1) {
+                    cfg.save();
                     return SettingsAction::ConfigChanged;
                 }
                 SettingsAction::None
@@ -1470,6 +1569,14 @@ impl SettingsWindow {
     }
 
     pub fn on_lbutton_up(&mut self, cfg: &AppConfig) -> bool {
+        if self.dragging_strip.take().is_some() {
+            self.last_activity_at = Instant::now();
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            cfg.save();
+            return true;
+        }
         if self.dragging_slider.take().is_some() {
             self.last_activity_at = Instant::now();
             unsafe {
@@ -1796,8 +1903,6 @@ impl SettingsWindow {
                     self.render_media_tab(content_x, content_w, cfg, media, &theme);
                 }
                 SettingsTab::Layout => {
-                    self.max_scroll_y = 0.0;
-                    self.scroll_y = 0.0;
                     self.render_layout_tab(content_x, content_w, cfg, &theme);
                 }
                 SettingsTab::Plugin(pi) => {
@@ -2864,7 +2969,22 @@ impl SettingsWindow {
         );
 
         let row_h = 48.0;
-        let card1 = Rect { x: cx, y: 66.0, w: cw, h: row_h * 4.0 };
+        let view_top = 62.0;
+        let view_h = SETTINGS_H_DIP - 8.0 - view_top;
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
+        let top = 66.0 - self.scroll_y;
+        unsafe {
+            self.dc.PushAxisAlignedClip(
+                &D2D_RECT_F {
+                    left: cx - 6.0,
+                    top: view_top,
+                    right: SETTINGS_W_DIP,
+                    bottom: SETTINGS_H_DIP,
+                },
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+        }
+        let card1 = Rect { x: cx, y: top, w: cw, h: row_h * 4.0 };
         draw_card(&self.dc, card1, theme);
 
         let r1 = Rect { x: card1.x, y: card1.y, w: card1.w, h: row_h };
@@ -3129,6 +3249,119 @@ impl SettingsWindow {
             theme, &self.fmt_badge,
         );
         self.push_reset_btn(g5, ResetField::SpringBounce, cfg, theme);
+
+        // --- 收起态信息栏 ---
+        let entries = strip_entries(cfg);
+        let item_h = 40.0;
+        let card3 = Rect {
+            x: cx,
+            y: g5.y + row_h + 12.0,
+            w: cw,
+            h: row_h * 2.0 + item_h * entries.len() as f32,
+        };
+        draw_card(&self.dc, card3, theme);
+
+        let c3r0 = Rect { x: card3.x, y: card3.y, w: card3.w, h: row_h };
+        draw_setting_row_header(
+            &self.dc, &mut self.svg, c3r0, IconKind::Layers,
+            "收起态信息栏",
+            "把媒体、歌词、时钟与插件内容并排显示在同一条胶囊里",
+            theme, &self.fmt_row_title, &self.fmt_row_sub, 88.0,
+        );
+        let tg0 = Rect {
+            x: c3r0.x + c3r0.w - 78.0,
+            y: c3r0.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        self.zones.push(HitZone { id: ControlId::StripEnabled, rect: tg0 });
+        draw_toggle(
+            &self.dc, tg0, cfg.compact_strip.enabled,
+            self.hovered == Some(ControlId::StripEnabled), theme,
+        );
+
+        self.draw_divider(card3.x + 12.0, card3.y + row_h, card3.w - 24.0, theme);
+
+        let c3r1 = Rect { x: card3.x, y: card3.y + row_h, w: card3.w, h: row_h };
+        draw_setting_row_header(
+            &self.dc, &mut self.svg, c3r1, IconKind::Music,
+            "媒体段显示频谱",
+            "关闭后媒体段只保留封面与歌名，为其他内容让出宽度",
+            theme, &self.fmt_row_title, &self.fmt_row_sub, 88.0,
+        );
+        let tg1 = Rect {
+            x: c3r1.x + c3r1.w - 78.0,
+            y: c3r1.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        self.zones.push(HitZone { id: ControlId::StripMediaSpectrum, rect: tg1 });
+        draw_toggle(
+            &self.dc, tg1, cfg.compact_strip.media_spectrum,
+            self.hovered == Some(ControlId::StripMediaSpectrum), theme,
+        );
+
+        let list_top = card3.y + row_h * 2.0;
+        for (i, (_, label, enabled)) in entries.iter().enumerate() {
+            let row = Rect {
+                x: card3.x,
+                y: list_top + item_h * i as f32,
+                w: card3.w,
+                h: item_h,
+            };
+            if i > 0 {
+                self.draw_divider(card3.x + 12.0, row.y, card3.w - 24.0, theme);
+            }
+            draw_text_s(
+                &self.dc,
+                label,
+                &self.fmt_row_title,
+                Rect { x: row.x + 14.0, y: row.y, w: (row.w - 170.0).max(40.0), h: row.h },
+                theme.text_primary,
+            );
+            self.zones.push(HitZone {
+                id: ControlId::StripItem(i),
+                rect: Rect { x: row.x, y: row.y, w: (row.w - 150.0).max(20.0), h: row.h },
+            });
+
+            let up = Rect {
+                x: row.x + row.w - 132.0,
+                y: row.y + (item_h - 24.0) * 0.5,
+                w: 24.0,
+                h: 24.0,
+            };
+            let down = Rect { x: up.x + 28.0, y: up.y, w: 24.0, h: 24.0 };
+            self.zones.push(HitZone { id: ControlId::StripUp(i), rect: up });
+            self.zones.push(HitZone { id: ControlId::StripDown(i), rect: down });
+            for (rect, id, symbol) in [
+                (up, ControlId::StripUp(i), "↑"),
+                (down, ControlId::StripDown(i), "↓"),
+            ] {
+                if self.hovered == Some(id) {
+                    fill_rr(&self.dc, rect, 5.0, theme.hover_bg);
+                }
+                draw_text_s(&self.dc, symbol, &self.fmt_nav, rect, theme.text_secondary);
+            }
+
+            let tog = Rect {
+                x: row.x + row.w - 56.0,
+                y: row.y + (item_h - 20.0) * 0.5,
+                w: 38.0,
+                h: 20.0,
+            };
+            self.zones.push(HitZone { id: ControlId::StripItemToggle(i), rect: tog });
+            draw_toggle(
+                &self.dc, tog, *enabled,
+                self.hovered == Some(ControlId::StripItemToggle(i)), theme,
+            );
+        }
+
+        // card3.y 已含滚动偏移，比较内容总量时必须还原。
+        self.max_scroll_y =
+            (card3.y + self.scroll_y + card3.h + 12.0 - view_top - view_h).max(0.0);
+        unsafe {
+            self.dc.PopAxisAlignedClip();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3756,6 +3989,45 @@ impl Drop for SettingsWindow {
             let _ = DestroyWindow(self.hwnd);
         }
     }
+}
+
+/// 收起态信息栏的条目：id、显示名、是否启用。
+fn strip_entries(cfg: &AppConfig) -> Vec<(String, String, bool)> {
+    use crate::config::strip_ids;
+    let infos = crate::plugin::infos();
+    let mut known = vec![
+        strip_ids::MEDIA.to_string(),
+        strip_ids::LYRICS.to_string(),
+        strip_ids::CLOCK.to_string(),
+    ];
+    for info in &infos {
+        if info.enabled && info.slots.contains(&wacisland_plugin_api::slot::IDLE) {
+            known.push(strip_ids::plugin(&info.id));
+        }
+    }
+    cfg.compact_strip
+        .resolved_order(&known)
+        .into_iter()
+        .map(|id| {
+            let label = if id == strip_ids::MEDIA {
+                "媒体".to_string()
+            } else if id == strip_ids::LYRICS {
+                "歌词".to_string()
+            } else if id == strip_ids::CLOCK {
+                "时钟".to_string()
+            } else if let Some(pid) = id.strip_prefix("plugin:") {
+                infos
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| pid.to_string())
+            } else {
+                id.clone()
+            };
+            let enabled = !cfg.compact_strip.is_disabled(&id);
+            (id, label, enabled)
+        })
+        .collect()
 }
 
 fn apply_slider_ratio(id: ControlId, ratio: f32, cfg: &mut AppConfig) -> bool {

@@ -532,6 +532,7 @@ fn run_app(activate_msg: u32, update_startup: &update::Startup) -> windows::core
     }
 
     update::close();
+    plugins::shutdown_all();
     APP.with(|cell| {
         *cell.borrow_mut() = None;
     });

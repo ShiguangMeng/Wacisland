@@ -150,6 +150,76 @@ pub struct PluginConfig {
     pub settings: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 }
 
+/// 收起态信息栏：把多个内容段横向（顶/底）或纵向（左/右）拼在一起。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompactStrip {
+    /// 关闭时回退到单一内容布局。
+    pub enabled: bool,
+    /// 媒体段是否绘制 5 段频谱。
+    pub media_spectrum: bool,
+    /// 段间距（DIP）。
+    pub spacing: f32,
+    /// 显示顺序；未知项会被忽略，缺失项自动追加到末尾。
+    pub order: Vec<String>,
+    /// 被关闭的段 id。
+    pub disabled: Vec<String>,
+}
+
+impl Default for CompactStrip {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            media_spectrum: true,
+            spacing: 8.0,
+            order: Vec::new(),
+            disabled: Vec::new(),
+        }
+    }
+}
+
+/// 内置收起态内容段的稳定 id。
+pub mod strip_ids {
+    pub const MEDIA: &str = "builtin.media";
+    pub const LYRICS: &str = "builtin.lyrics";
+    pub const CLOCK: &str = "builtin.clock";
+
+    pub fn plugin(id: &str) -> String {
+        format!("plugin:{id}")
+    }
+}
+
+impl CompactStrip {
+    /// 默认顺序：媒体、歌词、时钟。
+    pub fn default_order() -> Vec<String> {
+        vec![
+            strip_ids::MEDIA.to_string(),
+            strip_ids::LYRICS.to_string(),
+            strip_ids::CLOCK.to_string(),
+        ]
+    }
+
+    pub fn is_disabled(&self, id: &str) -> bool {
+        self.disabled.iter().any(|d| d == id)
+    }
+
+    /// 归一化顺序：补齐缺失的内置项，过滤未知项由调用方处理。
+    pub fn resolved_order(&self, known: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for id in &self.order {
+            if known.iter().any(|k| k == id) && !out.contains(id) {
+                out.push(id.clone());
+            }
+        }
+        for id in known {
+            if !out.contains(id) {
+                out.push(id.clone());
+            }
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -203,6 +273,8 @@ pub struct AppConfig {
     pub lyric_transition: LyricTransition,
     #[serde(default)]
     pub plugins: PluginConfig,
+    #[serde(default)]
+    pub compact_strip: CompactStrip,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
@@ -260,6 +332,7 @@ impl Default for AppConfig {
             lyrics_manual_source: LyricSource::QqMusic,
             lyric_transition: LyricTransition::SlideBlur,
             plugins: PluginConfig::default(),
+            compact_strip: CompactStrip::default(),
             extra: BTreeMap::new(),
         }
     }
@@ -345,6 +418,11 @@ impl AppConfig {
     }
 
     pub fn sanitize(&mut self) {
+        self.compact_strip.spacing = if self.compact_strip.spacing.is_finite() {
+            (self.compact_strip.spacing.clamp(0.0, 24.0) * 2.0).round() / 2.0
+        } else {
+            8.0
+        };
         self.blur_strength = self.blur_strength.clamp(ACRYLIC_BLUR_MIN, ACRYLIC_BLUR_MAX);
         self.glass_opacity = self
             .glass_opacity

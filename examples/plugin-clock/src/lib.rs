@@ -178,7 +178,11 @@ unsafe extern "C" fn plugin_slot_layout(
             })
             .unwrap_or(false);
         let (w, h) = match slot_id {
-            slot::IDLE => (110.0_f32.min(avail_w), 28.0_f32.min(avail_h)),
+            slot::IDLE => {
+                // 侧边信息栏只有 28 DIP，退化为一个状态点。
+                let preferred = if avail_w < 60.0 { avail_w } else { 110.0 };
+                (preferred.min(avail_w), 28.0_f32.min(avail_h))
+            }
             // 有媒体时让出角落空间，避免与频谱、标题竞争。
             slot::CORNER => {
                 if playing {
@@ -218,6 +222,16 @@ unsafe extern "C" fn plugin_slot_paint(
         let theme = &*theme;
         match slot_id {
             slot::IDLE => {
+                if w < 60.0 {
+                    (draw.fill_circle)(
+                        draw.ctx,
+                        x + w * 0.5,
+                        y + h * 0.5,
+                        3.0,
+                        color::with_alpha(theme.accent, 0.9),
+                    );
+                    return 1;
+                }
                 let size = FONT_TENTHS.load(Ordering::Relaxed) as f32 / 10.0;
                 let label = clock_text();
                 let text_w = (draw.text)(

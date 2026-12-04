@@ -29,6 +29,7 @@ use crate::gfx::svg::{IconKind, SvgIconCache};
 use crate::gfx::{rgba, GpuContext};
 use crate::physics::{clamp01, lerp, smoothstep};
 use crate::plugin::{self as plugins, render as plugin_render, CallCtx};
+use super::strip::{SegmentKind, Strip};
 use wacisland_plugin_api::slot as plugin_slot;
 use crate::smtc::MediaSnapshot;
 use crate::toast::ToastNotification;
@@ -1730,6 +1731,7 @@ impl IslandRenderer {
         side_geometry: Option<&ID2D1Geometry>,
         liquid_glass_prepass: bool,
         lyric_track: Option<&crate::lyrics::LyricTrack>,
+        strip: Option<&Strip>,
     ) {
         self.sync_toast_bitmaps(dc, toast);
         self.cover_glow_transition = cover_transition;
@@ -2202,6 +2204,21 @@ impl IslandRenderer {
                 return;
             }
 
+            // 收起态信息栏：接管全部紧凑内容。
+            if let Some(strip) = strip {
+                renderer.draw_compact_strip(
+                    dc,
+                    gpu,
+                    cfg,
+                    media,
+                    spectrum_levels,
+                    strip,
+                    pill,
+                    &plugin_theme,
+                );
+                return;
+            }
+
             // 完整形态接管：插件负责整个胶囊内容。
             if let Some((idx, rel)) =
                 plugin_render::claim(plugin_slot::FULL, &plugin_ctx, pill.w, pill.h)
@@ -2659,6 +2676,131 @@ impl IslandRenderer {
             }
         }
     }
+    /// 绘制收起态信息栏：按段拼接封面、标题、歌词、时钟与插件内容。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_compact_strip(
+        &mut self,
+        dc: &ID2D1DeviceContext5,
+        gpu: &GpuContext,
+        cfg: &AppConfig,
+        media: &MediaSnapshot,
+        spectrum_levels: [f32; SPECTRUM_BANDS],
+        strip: &Strip,
+        pill: Rect,
+        theme: &wacisland_plugin_api::ThemeInfo,
+    ) {
+        let is_dark = cfg.is_dark_effective();
+        let tone = if is_dark { 0.97 } else { 0.09 };
+        for seg in &strip.segments {
+            let abs = Rect {
+                x: pill.x + seg.rect.x,
+                y: pill.y + seg.rect.y,
+                w: seg.rect.w,
+                h: seg.rect.h,
+            };
+            match seg.kind {
+                SegmentKind::Media => {
+                    let glyph = super::strip::GLYPH;
+                    let art = Rect {
+                        x: abs.x,
+                        y: abs.y + (abs.h - glyph) * 0.5,
+                        w: glyph,
+                        h: glyph,
+                    };
+                    self.draw_album_art(dc, art, glyph * 0.32, 1.0, is_dark);
+                    if strip.vertical {
+                        continue;
+                    }
+                    let text_x = art.x + glyph + 6.0;
+                    let mut text_w = (abs.x + abs.w - 4.0 - text_x).max(8.0);
+                    if cfg.compact_strip.media_spectrum {
+                        text_w = (text_w - 31.0).max(8.0);
+                        self.draw_visualizer(
+                            dc,
+                            abs.x + abs.w - 27.0,
+                            abs.y + abs.h * 0.5,
+                            23.0,
+                            14.0,
+                            media.is_playing,
+                            spectrum_levels,
+                            1.0,
+                            is_dark,
+                        );
+                    }
+                    unsafe {
+                        self.solid_brush.SetColor(&rgba(tone, tone, tone, 0.96));
+                    }
+                    draw_text(
+                        dc,
+                        &seg.text,
+                        &self.fmt_compact_title,
+                        D2D_RECT_F {
+                            left: text_x,
+                            top: abs.y,
+                            right: text_x + text_w,
+                            bottom: abs.y + abs.h,
+                        },
+                        &self.solid_brush,
+                    );
+                }
+                SegmentKind::Lyrics => {
+                    unsafe {
+                        self.solid_brush.SetColor(&rgba(tone, tone, tone, 0.92));
+                    }
+                    if strip.vertical {
+                        let center = D2D_RECT_F {
+                            left: abs.x,
+                            top: abs.y,
+                            right: abs.x + abs.w,
+                            bottom: abs.y + abs.h,
+                        };
+                        draw_text(dc, "♪", &self.fmt_idle_sub, center, &self.solid_brush);
+                    } else {
+                        draw_text(
+                            dc,
+                            &seg.text,
+                            &self.fmt_compact_lyric_leading,
+                            D2D_RECT_F {
+                                left: abs.x,
+                                top: abs.y,
+                                right: abs.x + abs.w,
+                                bottom: abs.y + abs.h,
+                            },
+                            &self.solid_brush,
+                        );
+                    }
+                }
+                SegmentKind::Clock => {
+                    unsafe {
+                        self.solid_brush.SetColor(&rgba(tone, tone, tone, 0.92));
+                    }
+                    draw_text(
+                        dc,
+                        &seg.text,
+                        &self.fmt_compact_title,
+                        D2D_RECT_F {
+                            left: abs.x,
+                            top: abs.y,
+                            right: abs.x + abs.w,
+                            bottom: abs.y + abs.h,
+                        },
+                        &self.solid_brush,
+                    );
+                }
+                SegmentKind::Plugin(idx) => {
+                    crate::plugin::render::paint(
+                        idx,
+                        wacisland_plugin_api::slot::IDLE,
+                        gpu,
+                        dc,
+                        theme,
+                        abs,
+                    );
+                }
+            }
+        }
+    }
+
     fn draw_idle_clock(&self, dc: &ID2D1DeviceContext5, cfg: &AppConfig, pill: Rect, alpha: f32) {
         let (clock, _) = current_local_time_strings(cfg.use_24h_time);
         let tone = if cfg.is_dark_effective() { 0.96 } else { 0.09 };

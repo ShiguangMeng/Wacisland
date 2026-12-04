@@ -813,6 +813,20 @@ pub fn clear_image_flag() {
     with_manager(|mgr| mgr.images_dirty = false);
 }
 
+/// 退出前显式卸载全部插件：此时主线程 TLS 仍然有效，插件在 shutdown 中的
+/// 回调和日志都能安全执行。
+pub fn shutdown_all() {
+    let count = with_manager(|mgr| mgr.plugins.len()).unwrap_or(0);
+    for idx in 0..count {
+        unload(idx);
+    }
+    render::release();
+    MANAGER.with(|m| {
+        *m.borrow_mut() = None;
+    });
+    logger::info("PLUGIN", "all plugins shut down");
+}
+
 pub fn ensure_active() -> bool {
     is_ready()
 }
