@@ -170,9 +170,22 @@ unsafe extern "C" fn plugin_slot_layout(
         if out.is_null() {
             return 0;
         }
+        let playing = host()
+            .map(|api| {
+                let mut info = MediaInfo::default();
+                let ok = (api.media)(api.ctx, &mut info) == status::OK;
+                ok && info.has_session == 1
+            })
+            .unwrap_or(false);
         let (w, h) = match slot_id {
             slot::IDLE => (110.0_f32.min(avail_w), 28.0_f32.min(avail_h)),
-            slot::CORNER => (16.0_f32.min(avail_w), 16.0_f32.min(avail_h)),
+            // 有媒体时让出角落空间，避免与频谱、标题竞争。
+            slot::CORNER => {
+                if playing {
+                    return 0;
+                }
+                (16.0_f32.min(avail_w), 16.0_f32.min(avail_h))
+            }
             slot::EXPANDED_PANEL => (avail_w.max(120.0), 24.0_f32.min(avail_h)),
             _ => return 0,
         };
@@ -233,8 +246,8 @@ unsafe extern "C" fn plugin_slot_paint(
                     draw.ctx,
                     x + w * 0.5,
                     y + h * 0.5,
-                    (h * 0.28).max(1.5),
-                    color::with_alpha(theme.accent, 0.55),
+                    (h * 0.30).max(2.0),
+                    color::with_alpha(theme.accent, 0.85),
                 );
                 1
             }
