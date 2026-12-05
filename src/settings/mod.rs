@@ -85,6 +85,8 @@ pub enum SettingsTab {
     Appearance,
     Media,
     Layout,
+    /// 内置组件（媒体 / 时钟 / 小雨）的详情页显示配置。
+    Details,
     About,
     /// 第 N 个已发现插件的独立设置页。
     Plugin(usize),
@@ -623,6 +625,8 @@ pub enum ControlId {
     StripItemToggle(usize),
     StripUp(usize),
     StripDown(usize),
+    /// 内置组件详情页的显示开关（索引见 DETAIL_TOGGLES）。
+    DetailToggle(usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1610,6 +1614,11 @@ impl SettingsWindow {
                 cfg.save();
                 SettingsAction::ConfigChanged
             }
+            ControlId::DetailToggle(i) => {
+                detail_toggle_set(cfg, i);
+                cfg.save();
+                SettingsAction::ConfigChanged
+            }
             ControlId::ToggleVisualizer => {
                 cfg.show_visualizer = !cfg.show_visualizer;
                 cfg.save();
@@ -1861,6 +1870,7 @@ impl SettingsWindow {
                 (SettingsTab::Appearance, IconKind::Sparkles, "外观与材质".into()),
                 (SettingsTab::Media, IconKind::Music, "媒体与待机".into()),
                 (SettingsTab::Layout, IconKind::Sliders, "布局与交互".into()),
+                (SettingsTab::Details, IconKind::Eye, "详情页".into()),
                 (SettingsTab::About, IconKind::Cpu, "性能与关于".into()),
             ];
             for (i, info) in crate::plugin::infos().iter().enumerate() {
@@ -2044,6 +2054,9 @@ impl SettingsWindow {
                 }
                 SettingsTab::Layout => {
                     self.render_layout_tab(content_x, content_w, cfg, &theme);
+                }
+                SettingsTab::Details => {
+                    self.render_details_tab(content_x, content_w, cfg, &theme);
                 }
                 SettingsTab::Plugin(pi) => {
                     self.render_plugin_tab(pi, content_x, content_w, &theme);
@@ -3761,6 +3774,119 @@ impl SettingsWindow {
 
     #[allow(clippy::too_many_arguments)]
     /// 插件独立设置页：启用开关 + 由清单 schema 生成的控件。
+    /// 内置组件详情页：每个组件一张卡，各自决定详情页里显示哪些元素。
+    fn render_details_tab(&mut self, cx: f32, cw: f32, cfg: &AppConfig, theme: &Theme) {
+        draw_text_s(
+            &self.dc,
+            "详情页",
+            &self.fmt_page_title,
+            Rect { x: cx, y: 16.0, w: cw, h: 24.0 },
+            theme.text_primary,
+        );
+        draw_text_s(
+            &self.dc,
+            "收起态点开后展开的那张卡：每个组件单独决定显示内容",
+            &self.fmt_row_sub,
+            Rect { x: cx, y: 42.0, w: cw, h: 16.0 },
+            theme.text_muted,
+        );
+
+        let row_h = 44.0;
+        let view_top = 62.0;
+        let view_h = SETTINGS_H_DIP - 8.0 - view_top;
+
+        // 按出现顺序分组，未知分组标题自动新增。
+        let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+        for (i, t) in DETAIL_TOGGLES.iter().enumerate() {
+            match groups.iter_mut().find(|(name, _)| *name == t.0) {
+                Some((_, items)) => items.push(i),
+                None => groups.push((t.0, vec![i])),
+            }
+        }
+
+        let mut content_total_h = 4.0;
+        for (_, items) in &groups {
+            content_total_h += 22.0 + row_h * items.len() as f32 + 12.0;
+        }
+        self.max_scroll_y = (content_total_h - view_h).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
+
+        let clip_rect = D2D_RECT_F {
+            left: cx - 6.0,
+            top: view_top,
+            right: SETTINGS_W_DIP,
+            bottom: SETTINGS_H_DIP,
+        };
+        unsafe {
+            self.dc
+                .PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+
+        let mut y = view_top - self.scroll_y;
+        for (name, items) in &groups {
+            draw_text_s(
+                &self.dc,
+                name,
+                &self.fmt_section,
+                Rect { x: cx + 4.0, y, w: cw - 8.0, h: 18.0 },
+                theme.text_secondary,
+            );
+            let card = Rect {
+                x: cx,
+                y: y + 22.0,
+                w: cw,
+                h: row_h * items.len() as f32,
+            };
+            draw_card(&self.dc, card, theme);
+            for (k, idx) in items.iter().enumerate() {
+                let row = Rect {
+                    x: card.x,
+                    y: card.y + row_h * k as f32,
+                    w: card.w,
+                    h: row_h,
+                };
+                if k > 0 {
+                    self.draw_divider(card.x + 12.0, row.y, card.w - 24.0, theme);
+                }
+                let (_, desc, label, _, _) = DETAIL_TOGGLES[*idx];
+                draw_setting_row_header(
+                    &self.dc,
+                    &mut self.svg,
+                    row,
+                    IconKind::Eye,
+                    label,
+                    desc,
+                    theme,
+                    &self.fmt_row_title,
+                    &self.fmt_row_sub,
+                    88.0,
+                );
+                let t = Rect {
+                    x: row.x + row.w - 78.0,
+                    y: row.y + (row_h - 20.0) * 0.5,
+                    w: 38.0,
+                    h: 20.0,
+                };
+                let id = ControlId::DetailToggle(*idx);
+                self.zones.push(HitZone { id, rect: t });
+                if t.y + t.h > view_top && t.y < SETTINGS_H_DIP {
+                    draw_toggle(
+                        &self.dc,
+                        t,
+                        detail_toggle_on(cfg, *idx),
+                        self.hovered == Some(id),
+                        theme,
+                    );
+                }
+            }
+            y = card.y + card.h + 12.0;
+        }
+
+        unsafe {
+            self.dc.PopAxisAlignedClip();
+        }
+    }
+
     fn render_plugin_tab(&mut self, pi: usize, cx: f32, cw: f32, theme: &Theme) {
         let infos = crate::plugin::infos();
         let Some(info) = infos.get(pi).cloned() else {
@@ -4436,6 +4562,28 @@ impl Drop for SettingsWindow {
 }
 
 /// 收起态信息栏的条目：id、显示名、是否启用。
+/// 内置组件详情页的开关清单：分组标题、组内顺序、读写各字段。
+pub const DETAIL_TOGGLES: [(&str, &str, &str, fn(&AppConfig) -> bool, fn(&mut AppConfig)); 8] = [
+    ("媒体与歌词", "展开卡内的 5 段频谱", "实时音频频谱", |c| c.detail_cards.media_spectrum, |c| c.detail_cards.media_spectrum = !c.detail_cards.media_spectrum),
+    ("媒体与歌词", "进度条与时间", "歌曲进度", |c| c.detail_cards.media_progress, |c| c.detail_cards.media_progress = !c.detail_cards.media_progress),
+    ("媒体与歌词", "上一首 / 播放暂停 / 下一首", "播放控件", |c| c.detail_cards.media_controls, |c| c.detail_cards.media_controls = !c.detail_cards.media_controls),
+    ("媒体与歌词", "歌手 / 专辑副标题", "歌手与专辑", |c| c.detail_cards.media_artist, |c| c.detail_cards.media_artist = !c.detail_cards.media_artist),
+    ("时钟", "详情卡里的日期行", "日期", |c| c.detail_cards.clock_date, |c| c.detail_cards.clock_date = !c.detail_cards.clock_date),
+    ("时钟", "无媒体时提示正在等待播放", "等待媒体提示", |c| c.detail_cards.clock_waiting_hint, |c| c.detail_cards.clock_waiting_hint = !c.detail_cards.clock_waiting_hint),
+    ("小雨助手", "详情卡里的问候语", "问候语", |c| c.detail_cards.xiaoyu_greeting, |c| c.detail_cards.xiaoyu_greeting = !c.detail_cards.xiaoyu_greeting),
+    ("小雨助手", "详情卡里的日期行", "日期", |c| c.detail_cards.xiaoyu_date, |c| c.detail_cards.xiaoyu_date = !c.detail_cards.xiaoyu_date),
+];
+
+fn detail_toggle_on(cfg: &AppConfig, idx: usize) -> bool {
+    DETAIL_TOGGLES.get(idx).map(|t| (t.3)(cfg)).unwrap_or(true)
+}
+
+fn detail_toggle_set(cfg: &mut AppConfig, idx: usize) {
+    if let Some(t) = DETAIL_TOGGLES.get(idx) {
+        (t.4)(cfg);
+    }
+}
+
 fn strip_entries(cfg: &AppConfig) -> Vec<(String, String, bool)> {
     use crate::config::strip_ids;
     let infos = crate::plugin::infos();

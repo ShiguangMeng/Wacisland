@@ -2001,6 +2001,17 @@ impl IslandRenderer {
             };
         }
 
+        // 详情页里关掉的元素不能留着命中区，否则会点到看不见的控件。
+        if !cfg.detail_cards.media_progress {
+            self.layout.progress_bar = Rect::default();
+            self.layout.progress_hit = Rect::default();
+        }
+        if !cfg.detail_cards.media_controls {
+            self.layout.btn_play = Rect::default();
+            self.layout.btn_prev = Rect::default();
+            self.layout.btn_next = Rect::default();
+        }
+
         let panel_opacity = if side_mode {
             let min_width_fade = if !media_card && xiaoyu.is_none() {
                 smoothstep(38.0, 52.0, pill.w)
@@ -2012,7 +2023,8 @@ impl IslandRenderer {
             };
             smoothstep(0.46, 0.92, morph_t) * min_width_fade
         } else if media_card {
-            smoothstep(121.0, 141.0, pill.h) * smoothstep(0.54, 0.92, morph_t)
+            // 卡片高度会随详情页配置收缩，阈值不能钉死在原 142 DIP 上，否则整层控件都不出现。
+            smoothstep(84.0, 102.0, pill.h) * smoothstep(0.54, 0.92, morph_t)
         } else {
             smoothstep(48.0, 64.0, pill.h) * smoothstep(0.42, 0.90, morph_t)
         };
@@ -3649,7 +3661,9 @@ impl IslandRenderer {
             is_dark,
         );
 
-        if show_visualizer {
+        // 展开态（t→1）才属于「详情页」，是否画频谱由详情页配置决定。
+        let show_viz = show_visualizer && (t < 0.55 || cfg.detail_cards.media_spectrum);
+        if show_viz {
             self.draw_visualizer(
                 dc,
                 header.visualizer.x,
@@ -3675,7 +3689,7 @@ impl IslandRenderer {
         // Compact-only real-time synced lyric / KTV countdown (NEVER shown in expanded state!)
         if compact_lyric_alpha > 0.01 {
             let lane_left = header.art.x + header.art.w + LYRIC_GAP_LEFT;
-            let lane_right = if show_visualizer {
+            let lane_right = if show_viz {
                 header.visualizer.x - LYRIC_GAP_RIGHT_VIZ
             } else {
                 pill.x + pill.w - LYRIC_GAP_RIGHT_PLAIN
@@ -3683,7 +3697,7 @@ impl IslandRenderer {
             if lane_right > lane_left + 1.0 {
                 // Keep soft blur halo strictly between album art and visualizer
                 let clip_left = header.art.x + header.art.w + 1.5;
-                let clip_right = if show_visualizer {
+                let clip_right = if show_viz {
                     header.visualizer.x - 1.5
                 } else {
                     pill.x + pill.w - 2.0
@@ -3841,7 +3855,11 @@ impl IslandRenderer {
         }
 
         let artist_alpha = smoothstep(0.48, 0.92, t);
-        if artist_alpha > 0.01 && !metadata.is_empty() && header.title.w > 0.0 {
+        if artist_alpha > 0.01
+            && cfg.detail_cards.media_artist
+            && !metadata.is_empty()
+            && header.title.w > 0.0
+        {
             let color = if is_dark {
                 rgba(0.76, 0.78, 0.84, 0.90 * artist_alpha)
             } else {
@@ -4198,10 +4216,13 @@ impl IslandRenderer {
             if !plugin_detail {
             // --- Expanded Idle Quick Card (adaptive width for Xiaoyu so both lines never truncate) ---
             if let Some(xy) = xiaoyu {
-                let headline = xy
-                    .expanded_greeting
-                    .or(xy.greeting)
-                    .unwrap_or_else(|| xy.expression.expanded_title_zh());
+                let headline = if cfg.detail_cards.xiaoyu_greeting {
+                    xy.expanded_greeting
+                        .or(xy.greeting)
+                        .unwrap_or_else(|| xy.expression.expanded_title_zh())
+                } else {
+                    xy.expression.expanded_title_zh()
+                };
                 if side_mode {
                     unsafe {
                         self.solid_brush.SetColor(&fg_primary);
@@ -4235,14 +4256,16 @@ impl IslandRenderer {
                         };
                         draw_text(dc, headline, &self.fmt_exp_title, r1, &self.solid_brush);
 
-                        self.solid_brush.SetColor(&fg_secondary);
-                        let r2 = D2D_RECT_F {
-                            left: text_left,
-                            top: mid_y + 3.0,
-                            right: text_right,
-                            bottom: mid_y + 21.0,
-                        };
-                        draw_text(dc, &subline, &self.fmt_idle_sub, r2, &self.solid_brush);
+                        if cfg.detail_cards.xiaoyu_date {
+                            self.solid_brush.SetColor(&fg_secondary);
+                            let r2 = D2D_RECT_F {
+                                left: text_left,
+                                top: mid_y + 3.0,
+                                right: text_right,
+                                bottom: mid_y + 21.0,
+                            };
+                            draw_text(dc, &subline, &self.fmt_idle_sub, r2, &self.solid_brush);
+                        }
                     }
                 }
             } else if !side_mode {
@@ -4265,18 +4288,20 @@ impl IslandRenderer {
                         bottom: pill.y + 53.0,
                     };
                     // 点击时钟段时媒体可能正在播放，别再写“等待媒体播放”。
-                    let subline = if media.has_session {
-                        date_str.clone()
-                    } else {
-                        format!("{} · 等待媒体播放", date_str)
-                    };
-                    draw_text(
-                        dc,
-                        &subline,
-                        &self.fmt_idle_sub,
-                        r2,
-                        &self.solid_brush,
-                    );
+                    let mut subline = String::new();
+                    if cfg.detail_cards.clock_date {
+                        subline = date_str.clone();
+                    }
+                    if !media.has_session && cfg.detail_cards.clock_waiting_hint {
+                        subline = if subline.is_empty() {
+                            "等待媒体播放".to_string()
+                        } else {
+                            format!("{} · 等待媒体播放", subline)
+                        };
+                    }
+                    if !subline.is_empty() {
+                        draw_text(dc, &subline, &self.fmt_idle_sub, r2, &self.solid_brush);
+                    }
                 }
             }
             }
@@ -4373,6 +4398,7 @@ impl IslandRenderer {
         );
 
         // 4. Interactive Timeline Progress Bar + Timestamps
+        if cfg.detail_cards.media_progress {
         let pb = shift(self.layout.progress_bar);
         let has_timeline = media.has_timeline();
         let can_seek = has_timeline && media.can_seek;
@@ -4501,8 +4527,10 @@ impl IslandRenderer {
             }
             draw_text(dc, right_s, right_format, right_label, &self.solid_brush);
         }
+        }
 
         // 5. Transport Buttons: Previous | Play/Pause | Next
+        if cfg.detail_cards.media_controls {
         self.draw_transport_button(
             dc,
             shift(self.layout.btn_prev),
@@ -4537,6 +4565,7 @@ impl IslandRenderer {
             alpha,
             is_dark,
         );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

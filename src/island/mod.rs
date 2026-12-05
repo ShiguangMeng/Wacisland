@@ -1996,7 +1996,17 @@ impl IslandWindow {
             };
             (width, height, MINI_SIZE * 0.5)
         } else if media.has_session {
-            (cfg.expanded_width, 142.0, 28.0)
+            // 详情页关掉进度与控件后，卡片高度跟着收，避免下半张空着。
+            let (keep_progress, keep_controls) = (
+                cfg.detail_cards.media_progress,
+                cfg.detail_cards.media_controls,
+            );
+            let height = match (keep_progress, keep_controls) {
+                (false, false) => 104.0,
+                (false, true) | (true, false) => 122.0,
+                (true, true) => 142.0,
+            };
+            (cfg.expanded_width, height, 28.0)
         } else if self.xiaoyu.is_visible() {
             let headline = self.xiaoyu_headline();
             let subline = current_xiaoyu_subline(cfg.use_24h_time);

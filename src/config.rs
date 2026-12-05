@@ -178,6 +178,43 @@ impl Default for CompactStrip {
     }
 }
 
+/// 内置组件详情页的独立显示配置：每个组件一张卡，各自开关自己详情页里的元素。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DetailCards {
+    /// 媒体详情页：展开卡内的 5 段频谱。
+    pub media_spectrum: bool,
+    /// 媒体详情页：进度条与时间。
+    pub media_progress: bool,
+    /// 媒体详情页：上一首 / 播放暂停 / 下一首。
+    pub media_controls: bool,
+    /// 媒体详情页：歌手 / 专辑副标题。
+    pub media_artist: bool,
+    /// 时钟详情页：日期行。
+    pub clock_date: bool,
+    /// 时钟详情页：无媒体时的「等待媒体播放」提示。
+    pub clock_waiting_hint: bool,
+    /// 小雨详情页：问候语。
+    pub xiaoyu_greeting: bool,
+    /// 小雨详情页：日期行。
+    pub xiaoyu_date: bool,
+}
+
+impl Default for DetailCards {
+    fn default() -> Self {
+        Self {
+            media_spectrum: true,
+            media_progress: true,
+            media_controls: true,
+            media_artist: true,
+            clock_date: true,
+            clock_waiting_hint: true,
+            xiaoyu_greeting: true,
+            xiaoyu_date: true,
+        }
+    }
+}
+
 /// 内置收起态内容段的稳定 id。
 pub mod strip_ids {
     /// 媒体与歌词合并单元：一个可排序、可开关的整体。
@@ -287,6 +324,8 @@ pub struct AppConfig {
     pub plugins: PluginConfig,
     #[serde(default)]
     pub compact_strip: CompactStrip,
+    #[serde(default)]
+    pub detail_cards: DetailCards,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
@@ -347,6 +386,7 @@ impl Default for AppConfig {
             lyric_transition: LyricTransition::SlideBlur,
             plugins: PluginConfig::default(),
             compact_strip: CompactStrip::default(),
+            detail_cards: DetailCards::default(),
             extra: BTreeMap::new(),
         }
     }
