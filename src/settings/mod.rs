@@ -3127,6 +3127,9 @@ impl SettingsWindow {
         );
 
         let row_h = 48.0;
+        let item_h = 40.0;
+        let entries = strip_entries(cfg);
+        let strip_card_h = row_h * 2.0 + item_h * entries.len() as f32;
         let side = cfg.island_position.is_side();
         let width_row = if side { 1.0 } else { 2.0 };
         let card_mon_h = row_h;
@@ -3136,7 +3139,8 @@ impl SettingsWindow {
         let view_top = 62.0;
         let view_bottom = SETTINGS_H_DIP - 8.0;
         let view_h = view_bottom - view_top;
-        let mut content_total_h = 4.0 + card_mon_h + 10.0 + card1_h + 10.0 + card2_h + 12.0;
+        let content_total_h =
+            4.0 + card_mon_h + 10.0 + card1_h + 10.0 + card2_h + 12.0 + strip_card_h + 12.0;
         self.max_scroll_y = (content_total_h - view_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
 
@@ -3471,8 +3475,6 @@ impl SettingsWindow {
         self.push_reset_btn_clipped(g5, ResetField::SpringBounce, cfg, theme, view_top);
 
         // --- 收起态信息栏 ---
-        let entries = strip_entries(cfg);
-        let item_h = 40.0;
         let card3 = Rect {
             x: cx,
             y: g5.y + row_h + 12.0,
@@ -3596,11 +3598,6 @@ impl SettingsWindow {
                 );
             }
         }
-
-        // 信息栏卡片计入滚动总量：卡片底部决定新的内容高度。
-        content_total_h =
-            (card3.y + self.scroll_y + card3.h + 12.0).max(content_total_h - view_h + view_top);
-        self.max_scroll_y = (content_total_h - view_h).max(0.0);
 
         unsafe {
             self.dc.PopAxisAlignedClip();
