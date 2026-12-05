@@ -1847,8 +1847,17 @@ impl IslandRenderer {
         self.sync_toast_bitmaps(dc, toast);
         self.expand_hits.clear();
         self.strip_focus_hits.clear();
+        // 点击小雨/时钟段时展示内置卡：这期间按“无媒体详情”处理，
+        // 否则媒体 header、播放控件与歌词会叠在内置卡上。
+        let media_card = media.has_session && expanded_focus.is_none();
+        // 点时钟段看时钟卡：此时不画小雨头像，避免两层内容叠加。
+        let xiaoyu = if matches!(expanded_focus, Some(StripFocus::Clock)) {
+            None
+        } else {
+            xiaoyu
+        };
         self.cover_glow_transition = cover_transition;
-        let accent_reveal = if media.has_session {
+        let accent_reveal = if media_card {
             1.0 - cover_transition
         } else {
             0.0
@@ -1880,7 +1889,7 @@ impl IslandRenderer {
         let side_mode = side_shape.is_some();
 
         // Compute interactive hit rects for expanded state (iOS compact-proportioned card)
-        if media.has_session {
+        if media_card {
             self.layout.btn_settings = Rect {
                 x: pill.x + pill.w - 36.0,
                 y: pill.y + 12.0,
@@ -1976,7 +1985,7 @@ impl IslandRenderer {
             self.layout.btn_page_next = Rect::default();
         }
 
-        if let Some(shape) = side_shape.filter(|_| media.has_session) {
+        if let Some(shape) = side_shape.filter(|_| media_card) {
             self.layout.layout_side_media_controls(shape.side, media);
         } else if side_mode {
             self.layout.btn_settings = Rect {
@@ -1988,16 +1997,16 @@ impl IslandRenderer {
         }
 
         let panel_opacity = if side_mode {
-            let min_width_fade = if !media.has_session && xiaoyu.is_none() {
+            let min_width_fade = if !media_card && xiaoyu.is_none() {
                 smoothstep(38.0, 52.0, pill.w)
-            } else if !media.has_session {
+            } else if !media_card {
                 smoothstep(74.0, 104.0, pill.w)
             } else {
                 smoothstep(SIDE_MEDIA_MIN_W - 54.0, SIDE_MEDIA_MIN_W - 12.0, pill.w)
                     * smoothstep(MINI_MEDIA_H - 12.0, MINI_MEDIA_H - 2.0, pill.h)
             };
             smoothstep(0.46, 0.92, morph_t) * min_width_fade
-        } else if media.has_session {
+        } else if media_card {
             smoothstep(121.0, 141.0, pill.h) * smoothstep(0.54, 0.92, morph_t)
         } else {
             smoothstep(48.0, 64.0, pill.h) * smoothstep(0.42, 0.90, morph_t)
@@ -2022,7 +2031,7 @@ impl IslandRenderer {
         } else {
             pill
         };
-        let header = (media.has_session && !side_mode).then(|| {
+        let header = (media_card && !side_mode).then(|| {
             MediaHeader::new(
                 slide_pill,
                 compact_width,
@@ -2031,7 +2040,7 @@ impl IslandRenderer {
                 !metadata.is_empty(),
             )
         });
-        let side_header = side_shape.filter(|_| media.has_session).map(|shape| {
+        let side_header = side_shape.filter(|_| media_card).map(|shape| {
             SideMediaHeader::new(
                 slide_pill,
                 shape.side,
@@ -2040,7 +2049,7 @@ impl IslandRenderer {
             )
         });
         // Bind AlbumArt click zone strictly when a media session with AUMID is displayed (never in idle or Toast)
-        self.layout.art_hit = if toast.is_none() && media.has_session && !media.app_id.trim().is_empty() {
+        self.layout.art_hit = if toast.is_none() && media_card && !media.app_id.trim().is_empty() {
             if side_mode {
                 side_header.as_ref().filter(|_| interactions_ready).map_or(Rect::default(), |h| h.art)
             } else {
@@ -2061,7 +2070,7 @@ impl IslandRenderer {
             lyric_allow_blur,
         );
         let has_lyric = toast.is_none()
-            && media.has_session
+            && media_card
             && (!lyrics.current.is_empty() || (lyrics.transitioning && !lyrics.outgoing.is_empty()));
         let lyric_alpha = if side_mode {
             panel_opacity
@@ -2457,7 +2466,7 @@ impl IslandRenderer {
                     idle_expanded_width,
                     expanded_focus,
                 );
-                if media.has_session && expanded_focus.is_none() {
+                if media_card {
                     renderer.draw_session_pager_bars(
                         dc,
                         cfg,
@@ -2497,7 +2506,7 @@ impl IslandRenderer {
                 let mut rel = rel;
                 rel.h = rel.h.min(pill.h * 0.5).max(12.0);
                 // 有媒体且开启频谱时，为右侧可视化预留空间，避免挂件遮挡。
-                let right_reserve = if media.has_session && cfg.show_visualizer {
+                let right_reserve = if media_card && cfg.show_visualizer {
                     30.0
                 } else {
                     4.0
@@ -4207,9 +4216,15 @@ impl IslandRenderer {
                         right: pill.x + pill.w - 48.0,
                         bottom: pill.y + 53.0,
                     };
+                    // 点击时钟段时媒体可能正在播放，别再写“等待媒体播放”。
+                    let subline = if media.has_session {
+                        date_str.clone()
+                    } else {
+                        format!("{} · 等待媒体播放", date_str)
+                    };
                     draw_text(
                         dc,
-                        &format!("{} · 等待媒体播放", date_str),
+                        &subline,
                         &self.fmt_idle_sub,
                         r2,
                         &self.solid_brush,
