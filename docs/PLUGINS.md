@@ -11,6 +11,7 @@ Wacisland 插件是以 `cdylib` 形式编译的 Rust 动态库。宿主通过版
 | 插件数据目录 | `plugins/<插件 id>/` |
 | 示例插件 | `examples/plugin-clock/` |
 | API 逐项参考与完整示例 | [`PLUGIN_API.md`](./PLUGIN_API.md) |
+| Rust 新手从零教程 | [`PLUGIN_TUTORIAL.md`](./PLUGIN_TUTORIAL.md) |
 
 ## 1. 快速开始
 

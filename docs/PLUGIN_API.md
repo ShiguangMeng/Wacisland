@@ -5,6 +5,8 @@
 并给出一个从零开始可编译的最小插件例子。
 
 > 版本：ABI `1.0`（`API_MAJOR = 1`，`API_MINOR = 0`）。宿主当前版本 0.6.0。
+> **Rust 新手请先看 [`PLUGIN_TUTORIAL.md`](./PLUGIN_TUTORIAL.md)**：从安装环境、创建项目、
+> 编写代码、构建到部署启用，逐步带你做出第一个插件；本文是做完后查 API 用的参考。
 > 插件源码：`crates/wacisland-plugin-api/src/lib.rs`（契约）、`src/plugin/`（实现）、
 > `examples/plugin-clock/`（完整参考实现）。
 
@@ -34,6 +36,9 @@ Wacisland.exe
 ---
 
 ## 2. 从零做一个插件
+
+> 本节是浓缩版。想要每一步的截图级说明（安装 Rust、VS Build Tools、建项目、逐块代码解释、
+> 部署与排错），请读 [`PLUGIN_TUTORIAL.md`](./PLUGIN_TUTORIAL.md)。
 
 ### 2.1 项目骨架
 
