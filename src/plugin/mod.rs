@@ -635,6 +635,47 @@ pub fn claim_slot(id: u32, ctx: &CallCtx, avail_w: f32, avail_h: f32) -> Option<
     best
 }
 
+/// 针对指定插件请求某个槽位的布局。信息栏按插件 id 定位时必须用这个，
+/// 否则所有插件段都会拿到同一个（最高优先级）插件的 layout。
+pub fn claim_slot_of(
+    idx: usize,
+    id: u32,
+    ctx: &CallCtx,
+    avail_w: f32,
+    avail_h: f32,
+) -> Option<SlotClaim> {
+    let (vt, handles, priority, enabled) = with_manager(|mgr| {
+        mgr.plugins.get(idx).map(|p| {
+            (
+                p.vtable,
+                p.slots.contains(&id),
+                p.manifest.ui.priority,
+                p.initialized,
+            )
+        })
+    })
+    .flatten()?;
+    if !handles || !enabled {
+        return None;
+    }
+    prepare(idx, ctx);
+    let mut layout = SlotLayout::default();
+    let claimed = unsafe { (vt.slot_layout)(id, avail_w, avail_h, &mut layout) };
+    drain_images();
+    if claimed != 1 {
+        return None;
+    }
+    if layout.priority == 0 {
+        layout.priority = priority;
+    }
+    Some(SlotClaim { idx, layout })
+}
+
+/// 插件在管理器中的下标。
+pub fn plugin_index(id: &str) -> Option<usize> {
+    with_manager(|mgr| index_of(mgr, id)).flatten()
+}
+
 /// 在给定矩形内绘制槽位内容。
 pub fn paint_slot(
     idx: usize,

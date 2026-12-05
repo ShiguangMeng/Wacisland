@@ -185,6 +185,8 @@ pub mod strip_ids {
     /// 歌词子段，只在合并单元内部使用，不出现在排序列表中。
     pub const LYRICS: &str = "builtin.lyrics";
     pub const CLOCK: &str = "builtin.clock";
+    /// 待机小雨助手。
+    pub const XIAOYU: &str = "builtin.xiaoyu";
 
     pub fn plugin(id: &str) -> String {
         format!("plugin:{id}")

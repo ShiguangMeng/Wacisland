@@ -3,7 +3,7 @@
   "name": "示例时钟",
   "version": "1.0.0",
   "author": "Wacisland",
-  "description": "待机态显示时间，角落显示脉搏点，展开时显示一行摘要；演示设置页与命中回调。",
+  "description": "待机态显示秒级时间；演示插件上岛与设置页。其余槽位见文档按需开启。",
   "min_host": "0.5.0",
   "capabilities": [
     "config.read",
@@ -15,7 +15,9 @@
     "island.control"
   ],
   "ui": {
-    "slots": ["idle", "corner", "expanded_panel"],
+    "slots": [
+      "idle"
+    ],
     "priority": 10
   },
   "settings": [
@@ -43,8 +45,14 @@
       "label": "时间格式",
       "description": "点击切换 24 小时制与 12 小时制",
       "options": [
-        { "value": "24h", "label": "24 小时制" },
-        { "value": "12h", "label": "12 小时制" }
+        {
+          "value": "24h",
+          "label": "24 小时制"
+        },
+        {
+          "value": "12h",
+          "label": "12 小时制"
+        }
       ],
       "default": "24h"
     },

@@ -2325,6 +2325,7 @@ impl IslandRenderer {
                     lyrics,
                     kin_out,
                     kin_in,
+                    xiaoyu,
                 );
                 return;
             }
@@ -2805,6 +2806,7 @@ impl IslandRenderer {
         lyrics: LyricRenderState<'_>,
         kin_out: LyricLayerKinematics,
         kin_in: LyricLayerKinematics,
+        xiaoyu: Option<&XiaoyuFrame>,
     ) {
         let is_dark = cfg.is_dark_effective();
         let tone = if is_dark { 0.97 } else { 0.09 };
@@ -2836,16 +2838,13 @@ impl IslandRenderer {
                     }
                     // 复用原生紧凑布局：封面 · 歌词/歌名 · 频谱，歌词切换动画一并保留。
                     let header = MediaHeader::new(abs, abs.w, abs.w, show_viz, false);
+                    // 胶囊左端已锚定，歌词再左对齐：句长变化只影响右侧，左端永不移动。
                     let current_w = match lyrics.current {
-                        LyricContent::Text(text) => {
-                            self.measure_compact_lyric_width(gpu, text)
-                        }
+                        LyricContent::Text(text) => self.measure_compact_lyric_width(gpu, text),
                         _ => 0.0,
                     };
                     let outgoing_w = match lyrics.outgoing {
-                        LyricContent::Text(text) => {
-                            self.measure_compact_lyric_width(gpu, text)
-                        }
+                        LyricContent::Text(text) => self.measure_compact_lyric_width(gpu, text),
                         _ => 0.0,
                     };
                     let lyric_align = (current_w > 0.5).then_some((current_w, outgoing_w));
@@ -2867,6 +2866,45 @@ impl IslandRenderer {
                         None,
                     );
                 }
+                SegmentKind::Xiaoyu => {
+                    let glyph = super::strip::GLYPH;
+                    if let Some(frame) = xiaoyu {
+                        // 复用同一只会动的小雨：把整帧平移到段的头像位置。
+                        let target = (abs.x + glyph * 0.5 + 2.0, abs.y + abs.h * 0.5);
+                        let (sx, sy) = frame.rig.body_center;
+                        unsafe {
+                            let mut prev = Matrix3x2::default();
+                            dc.GetTransform(&mut prev);
+                            let shifted = Matrix3x2 {
+                                M31: prev.M31 + (target.0 - sx),
+                                M32: prev.M32 + (target.1 - sy),
+                                ..prev
+                            };
+                            dc.SetTransform(&shifted);
+                            self.xiaoyu_renderer
+                                .draw(dc, &self.solid_brush, frame, is_dark, 1.0);
+                            dc.SetTransform(&prev);
+                        }
+                    }
+                    if !strip.vertical && !seg.text.is_empty() {
+                        unsafe {
+                            self.solid_brush.SetColor(&rgba(tone, tone, tone, 0.94));
+                        }
+                        let text_x = abs.x + glyph + 6.0;
+                        draw_text(
+                            dc,
+                            &seg.text,
+                            &self.fmt_compact_title,
+                            D2D_RECT_F {
+                                left: text_x,
+                                top: abs.y,
+                                right: abs.x + abs.w,
+                                bottom: abs.y + abs.h,
+                            },
+                            &self.solid_brush,
+                        );
+                    }
+                }
                 SegmentKind::Clock => {
                     unsafe {
                         self.solid_brush.SetColor(&rgba(tone, tone, tone, 0.92));
@@ -2885,14 +2923,21 @@ impl IslandRenderer {
                     );
                 }
                 SegmentKind::Plugin(idx) => {
-                    crate::plugin::render::paint(
+                    if crate::plugin::render::paint(
                         idx,
                         wacisland_plugin_api::slot::IDLE,
                         gpu,
                         dc,
                         theme,
                         abs,
-                    );
+                    ) {
+                        // 信息栏里的插件段同样要登记命中，否则点击不会有响应。
+                        crate::plugin::render::note(
+                            wacisland_plugin_api::slot::IDLE,
+                            idx,
+                            abs,
+                        );
+                    }
                 }
             }
         }

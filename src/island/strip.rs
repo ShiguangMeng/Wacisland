@@ -19,6 +19,8 @@ pub const SIDE_W: f32 = 28.0;
 pub enum SegmentKind {
     /// 媒体与歌词合并单元：封面 · 歌词/歌名 · 频谱。
     Media,
+    /// 待机小雨助手：头像 + 问候语。
+    Xiaoyu,
     Clock,
     Plugin(usize),
 }

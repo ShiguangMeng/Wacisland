@@ -4239,9 +4239,11 @@ fn strip_entries(cfg: &AppConfig) -> Vec<(String, String, bool)> {
     let mut known = vec![
         strip_ids::MEDIA.to_string(),
         strip_ids::CLOCK.to_string(),
+        strip_ids::XIAOYU.to_string(),
     ];
     for info in &infos {
-        if info.enabled && info.slots.contains(&wacisland_plugin_api::slot::IDLE) {
+        // 包含未启用的插件：禁用后再排序不会丢掉它原有位置。
+        if info.slots.contains(&wacisland_plugin_api::slot::IDLE) {
             known.push(strip_ids::plugin(&info.id));
         }
     }
@@ -4253,6 +4255,8 @@ fn strip_entries(cfg: &AppConfig) -> Vec<(String, String, bool)> {
                 "媒体与歌词".to_string()
             } else if id == strip_ids::CLOCK {
                 "时钟".to_string()
+            } else if id == strip_ids::XIAOYU {
+                "小雨助手".to_string()
             } else if let Some(pid) = id.strip_prefix("plugin:") {
                 infos
                     .iter()

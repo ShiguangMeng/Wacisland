@@ -367,9 +367,10 @@ pub struct IslandWindow {
     xiaoyu: XiaoyuController,
     /// 收起态信息栏布局（覆盖层，None 表示使用单内容布局）。
     strip_frame: Option<strip::Strip>,
-    /// 媒体单元的 lane 宽度缓存：同一首歌内固定，避免逐句切换时胶囊宽度抖动。
-    strip_media_lane: f32,
-    strip_media_track: u64,
+    /// 信息栏宽度随歌词变化时锚定的左端，避免整条胶囊左右平移。
+    strip_anchor_x: Option<f32>,
+    /// 上一帧信息栏是否生效：用于区分「刚进入信息栏」与「句长变化」。
+    strip_prev_active: bool,
 }
 
 impl IslandWindow {
@@ -581,8 +582,8 @@ impl IslandWindow {
                 canvas_shrink_eligible_at: None,
                 xiaoyu,
                 strip_frame: None,
-                strip_media_lane: 0.0,
-                strip_media_track: 0,
+                strip_anchor_x: None,
+                strip_prev_active: false,
             })
         }
     }
@@ -1351,9 +1352,10 @@ impl IslandWindow {
         let mut known = vec![
             strip_ids::MEDIA.to_string(),
             strip_ids::CLOCK.to_string(),
+            strip_ids::XIAOYU.to_string(),
         ];
         for info in &infos {
-            if info.enabled && info.slots.contains(&wacisland_plugin_api::slot::IDLE) {
+            if info.slots.contains(&wacisland_plugin_api::slot::IDLE) {
                 known.push(strip_ids::plugin(&info.id));
             }
         }
@@ -1386,28 +1388,20 @@ impl IslandWindow {
                 } else {
                     media.title.clone()
                 };
-                // 媒体与歌词是一个单元：封面 · 歌词/歌名 · 频谱，宽度取两者较宽者。
+                // 媒体与歌词是一个单元：封面 · 歌词/歌名 · 频谱。
+                // lane 跟随当前句与过渡出句的较宽者，宽度实时贴合内容。
                 let width = if vertical {
                     strip::SIDE_W
                 } else {
-                    // lane 宽度在同一首歌内固定：歌词逐句切换不改变胶囊总宽。
-                    let rev = media.track_revision;
-                    let cached = self.strip_media_lane;
-                    let lane = if self.strip_media_track != rev || cached <= 0.0 {
-                        // 歌词 lane 固定：宽度不随句子变化，左对齐后左端永不漂移；
-                        // 长句在 lane 内省略，短句只在右侧留白。
-                        let title_w = self
-                            .renderer
-                            .measure_compact_title_width(gpu, &title)
-                            .min(300.0);
-                        let lane = title_w.max(210.0);
-                        self.strip_media_track = rev;
-                        self.strip_media_lane = lane;
-                        lane
-                    } else {
-                        cached
-                    };
-                    // 与 MediaHeader 紧凑布局对齐：左侧 31 DIP 起绘制，右侧预留频谱。
+                    let mut lyric_w: f32 = 0.0;
+                    for slot in [&self.lyric_outgoing, &self.lyric_current] {
+                        if let LyricSlotOwned::Text(text) = slot {
+                            lyric_w = lyric_w
+                                .max(self.renderer.measure_compact_lyric_width(gpu, text));
+                        }
+                    }
+                    let title_w = self.renderer.measure_compact_title_width(gpu, &title);
+                    let lane = if lyric_w > 0.5 { lyric_w } else { title_w }.clamp(60.0, 340.0);
                     31.0
                         + lane
                         + if cfg.compact_strip.media_spectrum {
@@ -1421,6 +1415,27 @@ impl IslandWindow {
                     kind: strip::SegmentKind::Media,
                     width,
                     text: title,
+                });
+            } else if id == strip_ids::XIAOYU {
+                // 小雨是待机内容：只在没有媒体会话、待机设为小雨时上岛。
+                if cfg.idle_content != IdleContent::Xiaoyu
+                    || media.has_session
+                    || self.active_toast.is_some()
+                    || !self.xiaoyu.is_visible()
+                {
+                    continue;
+                }
+                let headline = self.xiaoyu_headline();
+                let text_w = self.renderer.measure_compact_title_width(gpu, headline);
+                items.push(strip::Measured {
+                    id,
+                    kind: strip::SegmentKind::Xiaoyu,
+                    width: if vertical {
+                        strip::SIDE_W
+                    } else {
+                        22.0 + text_w + 6.0
+                    },
+                    text: headline.to_string(),
                 });
             } else if id == strip_ids::CLOCK {
                 let st = unsafe { GetLocalTime() };
@@ -1450,11 +1465,12 @@ impl IslandWindow {
                     text: clock,
                 });
             } else if let Some(pid) = id.strip_prefix("plugin:") {
-                let Some(info) = infos.iter().find(|p| p.id == pid) else {
+                // 按 id 精确解析：多个插件时不能让所有段都拿到同一个插件的 layout。
+                let Some(idx) = crate::plugin::plugin_index(pid) else {
                     continue;
                 };
-                let _ = info;
-                if let Some(claim) = crate::plugin::claim_slot(
+                if let Some(claim) = crate::plugin::claim_slot_of(
+                    idx,
                     wacisland_plugin_api::slot::IDLE,
                     &plugin_ctx,
                     if vertical { strip::SIDE_W } else { 420.0 },
@@ -1997,9 +2013,22 @@ impl IslandWindow {
         if self.needs_gpu_recovery {
             return;
         }
+        // 信息栏句长变化频繁且幅度小：稳态下直接跟随目标宽度，避免收缩迟滞。
+        let strip_instant = strip_active
+            && self.strip_prev_active
+            && !self.expanded
+            && self.active_toast.is_none()
+            && !self.dragging_seek;
+        if strip_instant {
+            self.width_spring.snap_to_target();
+        }
+        self.strip_prev_active = strip_active;
+
         // Shared geometry for the renderer, input region and desktop backdrop.
         // Only cushion undershoot when shrinking from a larger width; NEVER teleport when growing!
-        let w = if self.width_approaching_from_above {
+        let w = if strip_instant {
+            target_w
+        } else if self.width_approaching_from_above {
             soften_undershoot(
                 self.width_spring.value,
                 target_w,
@@ -2039,7 +2068,18 @@ impl IslandWindow {
         } else {
             (self.canvas_w_dip, self.canvas_h_dip)
         };
-        let pill = place_pill(cfg, canvas, w, h);
+        let mut pill = place_pill(cfg, canvas, w, h);
+        if strip_active && !side_mode {
+            // 歌词句长变化时宽度随之变化；锚定左端让胶囊只向右伸缩。
+            let anchor = *self.strip_anchor_x.get_or_insert(pill.x);
+            if anchor >= 2.0 && anchor + w <= canvas.0 - 2.0 {
+                pill.x = anchor;
+            } else {
+                self.strip_anchor_x = Some(pill.x);
+            }
+        } else {
+            self.strip_anchor_x = None;
+        }
         let pixels = Rect {
             x: pill.x * scale,
             y: pill.y * scale,
