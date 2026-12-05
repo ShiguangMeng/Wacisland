@@ -404,6 +404,7 @@ pub enum ResetField {
     CollapseTrigger,
     ExpandDelay,
     CollapseDelay,
+    MousePassthrough,
     TargetMonitor,
     IslandPosition,
     TopOffset,
@@ -478,6 +479,7 @@ impl ResetField {
             Self::CollapseTrigger => cfg.collapse_trigger != def.collapse_trigger,
             Self::ExpandDelay => cfg.expand_delay_ms != def.expand_delay_ms,
             Self::CollapseDelay => cfg.collapse_delay_ms != def.collapse_delay_ms,
+            Self::MousePassthrough => cfg.mouse_passthrough != def.mouse_passthrough,
             Self::TargetMonitor => !cfg.target_monitor_id.is_empty(),
             Self::IslandPosition => cfg.island_position != def.island_position,
             Self::TopOffset => (cfg.top_offset - def.top_offset).abs() > 0.1,
@@ -553,6 +555,7 @@ impl ResetField {
             Self::CollapseTrigger => cfg.collapse_trigger = def.collapse_trigger,
             Self::ExpandDelay => cfg.expand_delay_ms = def.expand_delay_ms,
             Self::CollapseDelay => cfg.collapse_delay_ms = def.collapse_delay_ms,
+            Self::MousePassthrough => cfg.mouse_passthrough = def.mouse_passthrough,
             Self::TargetMonitor => cfg.target_monitor_id = def.target_monitor_id,
             Self::IslandPosition => cfg.island_position = def.island_position,
             Self::TopOffset => cfg.top_offset = def.top_offset,
@@ -598,6 +601,7 @@ pub enum ControlId {
     ToggleShowIdle,
     ToggleLyricsEnabled,
     ToggleWordByWordLyrics,
+    ToggleMousePassthrough,
     BtnLyricOffsetMinus,
     BtnLyricOffsetPlus,
     Dropdown(DropdownKind),
@@ -1016,6 +1020,7 @@ impl SettingsWindow {
                     | ControlId::ToggleShowIdle
                     | ControlId::ToggleLyricsEnabled
                     | ControlId::ToggleWordByWordLyrics
+                    | ControlId::ToggleMousePassthrough
                     | ControlId::BtnLyricOffsetMinus
                     | ControlId::BtnLyricOffsetPlus
                     | ControlId::Dropdown(_)
@@ -1641,6 +1646,15 @@ impl SettingsWindow {
                 logger::info(
                     "SETTINGS",
                     &format!("Word-by-word lyrics -> {}", cfg.word_by_word_lyrics),
+                );
+                SettingsAction::ConfigChanged
+            }
+            ControlId::ToggleMousePassthrough => {
+                cfg.mouse_passthrough = !cfg.mouse_passthrough;
+                cfg.save();
+                logger::info(
+                    "SETTINGS",
+                    &format!("Mouse passthrough -> {}", cfg.mouse_passthrough),
                 );
                 SettingsAction::ConfigChanged
             }
@@ -3167,7 +3181,7 @@ impl SettingsWindow {
         let side = cfg.island_position.is_side();
         let width_row = if side { 1.0 } else { 2.0 };
         let card_mon_h = row_h;
-        let card1_h = row_h * 4.0;
+        let card1_h = row_h * 5.0;
         let card2_h = row_h * (width_row + 3.0);
 
         let view_top = 62.0;
@@ -3249,7 +3263,32 @@ impl SettingsWindow {
         let card1 = Rect { x: cx, y: card_mon.y + card_mon.h + 10.0, w: cw, h: card1_h };
         draw_card(&self.dc, card1, theme);
 
-        let r1 = Rect { x: card1.x, y: card1.y, w: card1.w, h: row_h };
+        let r0 = Rect { x: card1.x, y: card1.y, w: card1.w, h: row_h };
+        draw_setting_row_header(
+            &self.dc, &mut self.svg, r0, IconKind::Eye,
+            "鼠标穿透",
+            "悬停灵动岛时瞬间穿透操作下层窗口，并渐隐暂避",
+            theme, &self.fmt_row_title, &self.fmt_row_sub, 88.0,
+        );
+        let tg_pt = Rect {
+            x: r0.x + r0.w - 78.0,
+            y: r0.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        push_zone_clipped(&mut self.zones, ControlId::ToggleMousePassthrough, tg_pt);
+        draw_toggle(
+            &self.dc,
+            tg_pt,
+            cfg.mouse_passthrough,
+            self.hovered == Some(ControlId::ToggleMousePassthrough),
+            theme,
+        );
+        self.push_reset_btn_clipped(r0, ResetField::MousePassthrough, cfg, theme, view_top);
+
+        self.draw_divider(card1.x + 12.0, card1.y + row_h, card1.w - 24.0, theme);
+
+        let r1 = Rect { x: card1.x, y: card1.y + row_h, w: card1.w, h: row_h };
         draw_setting_row_header(
             &self.dc, &mut self.svg, r1, IconKind::Sparkles,
             "展开方式",
@@ -3267,9 +3306,9 @@ impl SettingsWindow {
         );
         self.push_reset_btn_clipped(r1, ResetField::ExpandTrigger, cfg, theme, view_top);
 
-        self.draw_divider(card1.x + 12.0, card1.y + row_h, card1.w - 24.0, theme);
+        self.draw_divider(card1.x + 12.0, card1.y + row_h * 2.0, card1.w - 24.0, theme);
 
-        let r2 = Rect { x: card1.x, y: card1.y + row_h, w: card1.w, h: row_h };
+        let r2 = Rect { x: card1.x, y: card1.y + row_h * 2.0, w: card1.w, h: row_h };
         draw_setting_row_header(
             &self.dc, &mut self.svg, r2, IconKind::Sliders,
             "收缩方式",
@@ -3287,9 +3326,9 @@ impl SettingsWindow {
         );
         self.push_reset_btn_clipped(r2, ResetField::CollapseTrigger, cfg, theme, view_top);
 
-        self.draw_divider(card1.x + 12.0, card1.y + row_h * 2.0, card1.w - 24.0, theme);
+        self.draw_divider(card1.x + 12.0, card1.y + row_h * 3.0, card1.w - 24.0, theme);
 
-        let r3 = Rect { x: card1.x, y: card1.y + row_h * 2.0, w: card1.w, h: row_h };
+        let r3 = Rect { x: card1.x, y: card1.y + row_h * 3.0, w: card1.w, h: row_h };
         draw_setting_row_header(
             &self.dc, &mut self.svg, r3, IconKind::Clock,
             "悬停展开延迟",
@@ -3307,9 +3346,9 @@ impl SettingsWindow {
         );
         self.push_reset_btn_clipped(r3, ResetField::ExpandDelay, cfg, theme, view_top);
 
-        self.draw_divider(card1.x + 12.0, card1.y + row_h * 3.0, card1.w - 24.0, theme);
+        self.draw_divider(card1.x + 12.0, card1.y + row_h * 4.0, card1.w - 24.0, theme);
 
-        let r4 = Rect { x: card1.x, y: card1.y + row_h * 3.0, w: card1.w, h: row_h };
+        let r4 = Rect { x: card1.x, y: card1.y + row_h * 4.0, w: card1.w, h: row_h };
         draw_setting_row_header(
             &self.dc, &mut self.svg, r4, IconKind::Clock,
             "离开收缩延迟",

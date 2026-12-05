@@ -2,7 +2,7 @@
 
 <br />
 
-<img src="assets/wacisland.svg" width="96" height="96" alt="Wacisland 图标" />
+<img src="https://github.com/GEORGEWWWU/Wacisland/blob/main/assets/wacisland.svg" width="96" height="96" alt="Wacisland 图标" />
 
 # Wacisland
 
@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D4?style=flat-square&amp;logo=windows" alt="Windows 10 / 11 x64" />
   <img src="https://img.shields.io/badge/built%20with-Pure%20Rust-DEA584?style=flat-square&amp;logo=rust&amp;logoColor=white" alt="Pure Rust" />
   <img src="https://img.shields.io/badge/render-D3D11%20%2B%20D2D1.3-10B981?style=flat-square" alt="Direct3D 11 + Direct2D 1.3" />
-  <img src="https://img.shields.io/badge/v0.2.0-707.5%20KiB-6366F1?style=flat-square" alt="v0.2.0 便携版 707.5 KiB" />
+  <img src="https://img.shields.io/badge/v0.6.0-1.09%20MiB-6366F1?style=flat-square" alt="v0.6.0 便携版 1.09 MiB" />
   <a href="#benchmarks"><img src="https://img.shields.io/badge/v0.1.0%20RAM-6.57%20MiB-0EA5E9?style=flat-square" alt="v0.1.0 实测私有工作集中位数 6.57 MiB" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-52525B?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -29,6 +29,7 @@
   <a href="#architecture">世代对比</a> •
   <a href="#benchmarks">实机性能</a> •
   <a href="#quickstart">快速开始</a> •
+  <a href="#plugins">插件系统</a> •
   <a href="#build-source">源码构建</a> •
   <a href="#credits">开发者</a>
 </p>
@@ -68,6 +69,16 @@
       <p>设置窗口按需创建，关闭时释放窗口和交换链资源。托盘菜单可快速切换材质、性能模式与显示状态。</p>
     </td>
   </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🧬 多组件收起态信息栏</h3>
+      <p>媒体与歌词、小雨助手、时钟和插件段可同时上岛，顺序与显隐均可自定义；悬停任意段直接展开对应详情卡。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔌 插件系统</h3>
+      <p>版本化 C ABI 加载 Rust 插件，支持岛上 UI 注入、详情页自绘、设置页接入、配置读写与热重载。</p>
+    </td>
+  </tr>
 </table>
 
 ### 媒体形态
@@ -77,6 +88,72 @@
 | **媒体常态** | 封面、歌名和五段实时频谱。胶囊随歌名宽度伸缩，受屏幕宽度约束。 |
 | **媒体展开态** | 查看曲目、歌手和媒体来源。支持播放、暂停、切歌和拖动进度，具体操作取决于媒体应用。 |
 | **待机** | 显示日期和时间，或保留空白胶囊。展开后可直达设置。 |
+
+### 收起态信息栏
+
+收起态不再轮播单一内容，而是把多个内容段拼成一条胶囊：
+
+| 内容段 | 说明 |
+| --- | --- |
+| 媒体与歌词 | 封面、歌词/歌名与频谱合并为一个单元；宽度随当前歌词实时伸缩，左端保持稳定 |
+| 小雨助手 | 常驻上岛，媒体播放时同样显示；问候语超长时省略 |
+| 时钟 | 按实际文字宽度收边，不再留大块空白 |
+| 插件段 | 每个启用 `idle` 槽位的插件占一段，可排序、可单独关闭 |
+
+在「设置 → 布局与交互 → 收起态信息栏」中可调整顺序、开关各段，并控制媒体段频谱。
+信息栏始终保持居中；悬停某段会自动展开该段对应的详情卡，媒体段仍进入媒体详情。
+
+### 详情卡配置
+
+「设置 → 详情页」为三个内置组件分别提供显示开关：
+
+| 组件 | 可配置项 |
+| --- | --- |
+| 媒体与歌词 | 频谱、进度条与时间、播放控件、歌手/专辑副标题 |
+| 时钟 | 日期行、等待媒体提示 |
+| 小雨助手 | 问候语、日期行 |
+
+展开卡宽高按内容自适应，并受这些开关影响；插件详情页的尺寸由插件自己声明。
+
+---
+
+<a name="plugins"></a>
+
+## 🔌 插件系统
+
+插件以 Rust `cdylib` 形式编译，通过版本化 C ABI 与宿主通信。宿主提供受控的
+`HostApi`（媒体、歌词、频谱、配置、岛控制、Toast、日志、图片等）与 `DrawApi`
+（圆角矩形、文本、图片、裁剪、进度条），插件不接触裸 `HWND` 或 COM 指针。
+
+| 槽位 | 用途 |
+| --- | --- |
+| `idle` | 在收起态信息栏中作为一个可排序段 |
+| `expanded_panel` | 展开页的附加面板 |
+| `corner` | 贴在胶囊角落的小型挂件 |
+| `full` | 收起态整块接管，尺寸由插件声明 |
+| `detail` | 悬停/点击该插件段后整卡自绘详情页，宽高由插件在 `slot_layout` 声明 |
+
+插件设置由清单 schema 声明，宿主生成独立设置页与「详情页」分区；配置按插件 id
+隔离保存在 `wacisland.json`。DLL 或清单变更后约 900 ms 自动热重载，插件可通过
+`state_export` / `state_import` 迁移状态。
+
+**文档**
+
+- [插件开发指南](docs/PLUGINS.md)：安装、清单、信息栏接入、稳定性约定
+- [插件 API 参考](docs/PLUGIN_API.md)：ABI 类型、能力位、槽位、HostApi/DrawApi/VTable 逐项说明
+- [从零做插件教程](docs/PLUGIN_TUTORIAL.md)：不会 Rust 也能跟着完成环境、建项目、编码、构建与部署
+- 示例插件：[`examples/plugin-clock/`](examples/plugin-clock/)
+
+```powershell
+# 编译并部署示例插件
+cd examples\plugin-clock
+cargo build --release
+Copy-Item target\release\wacisland_plugin_clock.dll ..\..\plugins\
+Copy-Item manifest.json ..\..\plugins\wacisland_plugin_clock.json
+```
+
+插件目录为 `Wacisland.exe` 同级的 `plugins\`。只应安装可信插件：插件与宿主同进程，无内存隔离。
+v1 不开放网络能力，`http` 为保留位。
 
 ---
 
@@ -134,6 +211,7 @@
 | 操作 | 响应 |
 | --- | --- |
 | 悬停或点击胶囊 | 按设置展开灵动岛。 |
+| 悬停信息栏中的某个段 | 自动展开该段对应的详情卡（媒体 / 时钟 / 小雨 / 插件）。 |
 | 鼠标离开或点击岛外 | 按设置收起灵动岛。 |
 | 点击或拖动进度条 | 媒体应用支持定位时跳转进度。 |
 | 左键点击托盘图标 | 打开设置。 |
