@@ -49,7 +49,7 @@ use crate::gfx::svg::{IconKind, SvgIconCache};
 use crate::gfx::{get_process_memory_mb, rgba, windows_version, GpuContext};
 use crate::island::renderer::Rect;
 use crate::logger;
-use crate::physics::clamp01;
+use crate::physics::{clamp01, Spring};
 use crate::settings::components::{
     draw_action_button, draw_card, draw_danger_button, draw_dropdown, draw_dropdown_disabled,
     draw_dropdown_popup, draw_feature_tag, draw_material_card, draw_reset_icon_btn,
@@ -61,6 +61,23 @@ use crate::smtc::MediaSnapshot;
 pub const SETTINGS_W_DIP: f32 = 760.0;
 pub const SETTINGS_H_DIP: f32 = 564.0;
 pub const SETTINGS_TELEMETRY_TIMER_ID: usize = 10;
+/// 拖动排序时的动画帧定时器。
+pub const SETTINGS_DRAG_TIMER_ID: usize = 11;
+/// 收起态信息栏列表的行高。
+const STRIP_ITEM_H: f32 = 40.0;
+
+/// 列表拖动排序的实时状态。配置只在松手时提交，拖动期间只做视觉位移。
+struct StripDrag {
+    index: usize,
+    target: usize,
+    /// 抓取点相对行顶的偏移。
+    grab_dy: f32,
+    /// 当前指针的内容坐标。
+    cursor_y: f32,
+    lift: Spring,
+    /// 每行的让位位移。
+    shifts: Vec<Spring>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -645,7 +662,8 @@ pub struct SettingsWindow {
     open_dropdown: Option<(DropdownKind, Rect)>,
     smtc_session_choices: Vec<(String, String)>,
     reset_confirm_pending: bool,
-    dragging_strip: Option<usize>,
+    strip_drag: Option<StripDrag>,
+    strip_list_top: f32,
     last_dark_applied: bool,
     last_activity_at: Instant,
     last_tele_ws_tenth: u32,
@@ -844,7 +862,8 @@ impl SettingsWindow {
                 open_dropdown: None,
                 smtc_session_choices: Vec::new(),
                 reset_confirm_pending: false,
-                dragging_strip: None,
+                strip_drag: None,
+                strip_list_top: 0.0,
                 last_dark_applied: is_dark,
                 last_activity_at: Instant::now(),
                 last_tele_ws_tenth: 0,
@@ -908,7 +927,7 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_wheel(&mut self, delta: i16) -> bool {
-        if self.max_scroll_y <= 0.5 {
+        if self.strip_drag.is_some() || self.max_scroll_y <= 0.5 {
             return false;
         }
         let step = -(delta as f32 / 120.0) * 44.0;
@@ -1026,17 +1045,83 @@ impl SettingsWindow {
             .map(|z| z.rect)
     }
 
-    fn strip_row_at(&self, y: f32) -> Option<usize> {
-        self.zones
-            .iter()
-            .find_map(|z| {
-                if let ControlId::StripItem(i) = z.id {
-                    if y >= z.rect.y && y <= z.rect.y + z.rect.h {
-                        return Some(i);
-                    }
-                }
-                None
-            })
+    fn begin_strip_drag(&mut self, index: usize, ly: f32, cfg: &AppConfig) {
+        let count = strip_entries(cfg).len();
+        if index >= count {
+            return;
+        }
+        let base_y = self.strip_list_top + STRIP_ITEM_H * index as f32;
+        let mut lift = Spring::new(0.0, 360.0, 0.4);
+        lift.set_target(1.0);
+        self.strip_drag = Some(StripDrag {
+            index,
+            target: index,
+            grab_dy: (ly - base_y).clamp(0.0, STRIP_ITEM_H),
+            cursor_y: ly,
+            lift,
+            shifts: (0..count).map(|_| Spring::new(0.0, 360.0, 0.4)).collect(),
+        });
+        unsafe {
+            SetCapture(self.hwnd);
+            SetTimer(self.hwnd, SETTINGS_DRAG_TIMER_ID, 16, None);
+        }
+    }
+
+    /// 指针移动时更新落点，并给其余行设置让位目标。
+    fn update_strip_drag(&mut self, ly: f32, cfg: &AppConfig) -> bool {
+        let count = strip_entries(cfg).len();
+        if count == 0 {
+            return false;
+        }
+        let top = self.strip_list_top;
+        let Some(drag) = self.strip_drag.as_mut() else {
+            return false;
+        };
+        drag.cursor_y = ly;
+        let target =
+            (((ly - top) / STRIP_ITEM_H).round() as i32).clamp(0, count as i32 - 1) as usize;
+        drag.target = target;
+        let from = drag.index;
+        for (i, shift) in drag.shifts.iter_mut().enumerate() {
+            let offset = if i == from {
+                0.0
+            } else if target > from && i > from && i <= target {
+                -STRIP_ITEM_H
+            } else if target < from && i >= target && i < from {
+                STRIP_ITEM_H
+            } else {
+                0.0
+            };
+            shift.set_target(offset);
+        }
+        true
+    }
+
+    /// 推进拖动动画，返回是否仍有位移需要重绘。
+    pub fn tick_strip_drag(&mut self, dt: f32) -> bool {
+        let Some(drag) = self.strip_drag.as_mut() else {
+            return false;
+        };
+        let mut active = drag.lift.update(dt, 0.005);
+        for shift in drag.shifts.iter_mut() {
+            active |= shift.update(dt, 0.01);
+        }
+        active
+    }
+
+    fn end_strip_drag(&mut self, cfg: &mut AppConfig) -> (SettingsAction, bool) {
+        let Some(drag) = self.strip_drag.take() else {
+            return (SettingsAction::None, false);
+        };
+        unsafe {
+            let _ = KillTimer(self.hwnd, SETTINGS_DRAG_TIMER_ID);
+            let _ = ReleaseCapture();
+        }
+        if drag.target != drag.index && self.move_strip_item(cfg, drag.index, drag.target) {
+            cfg.save();
+            return (SettingsAction::ConfigChanged, true);
+        }
+        (SettingsAction::None, true)
     }
 
     fn move_strip_item(&mut self, cfg: &mut AppConfig, from: usize, to: usize) -> bool {
@@ -1141,16 +1226,10 @@ impl SettingsWindow {
         let lx = x_px as f32 / scale;
         let ly = y_px as f32 / scale;
 
-        if let Some(from) = self.dragging_strip {
+        if self.strip_drag.is_some() {
             self.last_activity_at = Instant::now();
-            if let Some(target) = self.strip_row_at(ly) {
-                if target != from && self.move_strip_item(cfg, from, target) {
-                    cfg.save();
-                    self.dragging_strip = Some(target);
-                    return (SettingsAction::ConfigChanged, true);
-                }
-            }
-            return (SettingsAction::None, false);
+            self.update_strip_drag(ly, cfg);
+            return (SettingsAction::None, true);
         }
 
         if let Some(sid) = self.dragging_slider {
@@ -1298,10 +1377,7 @@ impl SettingsWindow {
                 SettingsAction::ConfigChanged
             }
             ControlId::StripItem(i) => {
-                self.dragging_strip = Some(i);
-                unsafe {
-                    SetCapture(self.hwnd);
-                }
+                self.begin_strip_drag(i, ly, cfg);
                 SettingsAction::None
             }
             ControlId::StripItemToggle(i) => {
@@ -1568,14 +1644,10 @@ impl SettingsWindow {
         }
     }
 
-    pub fn on_lbutton_up(&mut self, cfg: &AppConfig) -> bool {
-        if self.dragging_strip.take().is_some() {
+    pub fn on_lbutton_up(&mut self, cfg: &mut AppConfig) -> (SettingsAction, bool) {
+        if self.strip_drag.is_some() {
             self.last_activity_at = Instant::now();
-            unsafe {
-                let _ = ReleaseCapture();
-            }
-            cfg.save();
-            return true;
+            return self.end_strip_drag(cfg);
         }
         if self.dragging_slider.take().is_some() {
             self.last_activity_at = Instant::now();
@@ -1583,9 +1655,9 @@ impl SettingsWindow {
                 let _ = ReleaseCapture();
             }
             cfg.save();
-            return true;
+            return (SettingsAction::None, true);
         }
-        false
+        (SettingsAction::None, false)
     }
 
     pub fn render(
@@ -3265,7 +3337,7 @@ impl SettingsWindow {
         draw_setting_row_header(
             &self.dc, &mut self.svg, c3r0, IconKind::Layers,
             "收起态信息栏",
-            "把媒体、歌词、时钟与插件内容并排显示在同一条胶囊里",
+            "把媒体（含歌词）、时钟与插件内容并排显示在同一条胶囊里",
             theme, &self.fmt_row_title, &self.fmt_row_sub, 88.0,
         );
         let tg0 = Rect {
@@ -3302,58 +3374,79 @@ impl SettingsWindow {
         );
 
         let list_top = card3.y + row_h * 2.0;
+        self.strip_list_top = list_top;
+
+        // 拖动期间的视觉状态：被拖行跟随指针，其余行让位。
+        let drag_view = self.strip_drag.as_ref().map(|d| {
+            (
+                d.index,
+                d.target,
+                d.cursor_y - d.grab_dy - 2.0 * d.lift.value,
+                d.lift.value,
+                d.shifts.iter().map(|s| s.value).collect::<Vec<f32>>(),
+            )
+        });
+
         for (i, (_, label, enabled)) in entries.iter().enumerate() {
+            if drag_view.as_ref().is_some_and(|d| d.0 == i) {
+                continue;
+            }
+            let shift = drag_view
+                .as_ref()
+                .and_then(|d| d.4.get(i).copied())
+                .unwrap_or(0.0);
             let row = Rect {
                 x: card3.x,
-                y: list_top + item_h * i as f32,
+                y: list_top + item_h * i as f32 + shift,
                 w: card3.w,
                 h: item_h,
             };
-            if i > 0 {
-                self.draw_divider(card3.x + 12.0, row.y, card3.w - 24.0, theme);
-            }
-            draw_text_s(
-                &self.dc,
-                label,
-                &self.fmt_row_title,
-                Rect { x: row.x + 14.0, y: row.y, w: (row.w - 170.0).max(40.0), h: row.h },
-                theme.text_primary,
-            );
-            self.zones.push(HitZone {
-                id: ControlId::StripItem(i),
-                rect: Rect { x: row.x, y: row.y, w: (row.w - 150.0).max(20.0), h: row.h },
-            });
+            self.draw_strip_row(row, i, label, *enabled, item_h, theme, false);
+        }
 
-            let up = Rect {
-                x: row.x + row.w - 132.0,
-                y: row.y + (item_h - 24.0) * 0.5,
-                w: 24.0,
-                h: 24.0,
-            };
-            let down = Rect { x: up.x + 28.0, y: up.y, w: 24.0, h: 24.0 };
-            self.zones.push(HitZone { id: ControlId::StripUp(i), rect: up });
-            self.zones.push(HitZone { id: ControlId::StripDown(i), rect: down });
-            for (rect, id, symbol) in [
-                (up, ControlId::StripUp(i), "↑"),
-                (down, ControlId::StripDown(i), "↓"),
-            ] {
-                if self.hovered == Some(id) {
-                    fill_rr(&self.dc, rect, 5.0, theme.hover_bg);
-                }
-                draw_text_s(&self.dc, symbol, &self.fmt_nav, rect, theme.text_secondary);
+        if let Some((drag_index, drag_target, follow_top, lift, _)) = drag_view.as_ref() {
+            // 落点提示线：拖动行会插入的位置。
+            if drag_target != drag_index && *lift > 0.02 {
+                let line_y = if drag_target < drag_index {
+                    list_top + item_h * (*drag_target as f32)
+                } else {
+                    list_top + item_h * ((*drag_target + 1) as f32)
+                };
+                let accent = crate::gfx::rgba(
+                    theme.accent.r,
+                    theme.accent.g,
+                    theme.accent.b,
+                    (0.95 * *lift).clamp(0.0, 1.0),
+                );
+                fill_rr(
+                    &self.dc,
+                    Rect {
+                        x: card3.x + 16.0,
+                        y: line_y - 1.25,
+                        w: card3.w - 32.0,
+                        h: 2.5,
+                    },
+                    1.25,
+                    accent,
+                );
             }
-
-            let tog = Rect {
-                x: row.x + row.w - 56.0,
-                y: row.y + (item_h - 20.0) * 0.5,
-                w: 38.0,
-                h: 20.0,
-            };
-            self.zones.push(HitZone { id: ControlId::StripItemToggle(i), rect: tog });
-            draw_toggle(
-                &self.dc, tog, *enabled,
-                self.hovered == Some(ControlId::StripItemToggle(i)), theme,
-            );
+            // 被拖行最后绘制，浮在其它行之上。
+            if let Some((_, label, enabled)) = entries.get(*drag_index) {
+                self.draw_strip_row(
+                    Rect {
+                        x: card3.x,
+                        y: *follow_top,
+                        w: card3.w,
+                        h: item_h,
+                    },
+                    *drag_index,
+                    label,
+                    *enabled,
+                    item_h,
+                    theme,
+                    true,
+                );
+            }
         }
 
         // card3.y 已含滚动偏移，比较内容总量时必须还原。
@@ -3362,6 +3455,122 @@ impl SettingsWindow {
         unsafe {
             self.dc.PopAxisAlignedClip();
         }
+    }
+
+    /// 收起态信息栏的一行：名称、上移/下移、启用开关。
+    #[allow(clippy::too_many_arguments)]
+    fn draw_strip_row(
+        &mut self,
+        row: Rect,
+        index: usize,
+        label: &str,
+        enabled: bool,
+        item_h: f32,
+        theme: &Theme,
+        lifted: bool,
+    ) {
+        if lifted {
+            // 浮起卡片：拖动中的行给出明确的层次与边界。
+            fill_rr(
+                &self.dc,
+                Rect {
+                    x: row.x + 8.0,
+                    y: row.y + 2.0,
+                    w: row.w - 16.0,
+                    h: row.h - 4.0,
+                },
+                7.0,
+                theme.active_bg,
+            );
+            stroke_rr(
+                &self.dc,
+                Rect {
+                    x: row.x + 8.0,
+                    y: row.y + 2.0,
+                    w: row.w - 16.0,
+                    h: row.h - 4.0,
+                },
+                7.0,
+                1.0,
+                theme.card_border,
+            );
+        } else if index > 0 {
+            self.draw_divider(row.x + 12.0, row.y, row.w - 24.0, theme);
+        }
+
+        draw_text_s(
+            &self.dc,
+            label,
+            &self.fmt_row_title,
+            Rect {
+                x: row.x + 14.0,
+                y: row.y,
+                w: (row.w - 170.0).max(40.0),
+                h: row.h,
+            },
+            theme.text_primary,
+        );
+
+        let item = Rect {
+            x: row.x,
+            y: row.y,
+            w: (row.w - 150.0).max(20.0),
+            h: row.h,
+        };
+        let up = Rect {
+            x: row.x + row.w - 132.0,
+            y: row.y + (item_h - 24.0) * 0.5,
+            w: 24.0,
+            h: 24.0,
+        };
+        let down = Rect {
+            x: up.x + 28.0,
+            y: up.y,
+            w: 24.0,
+            h: 24.0,
+        };
+        let toggle = Rect {
+            x: row.x + row.w - 56.0,
+            y: row.y + (item_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        // 拖动中的行不参与命中，避免和让位后的几何互相干扰。
+        if !lifted {
+            self.zones.push(HitZone {
+                id: ControlId::StripItem(index),
+                rect: item,
+            });
+            self.zones.push(HitZone {
+                id: ControlId::StripUp(index),
+                rect: up,
+            });
+            self.zones.push(HitZone {
+                id: ControlId::StripDown(index),
+                rect: down,
+            });
+            self.zones.push(HitZone {
+                id: ControlId::StripItemToggle(index),
+                rect: toggle,
+            });
+        }
+
+        for (rect, id, symbol) in [
+            (up, ControlId::StripUp(index), "↑"),
+            (down, ControlId::StripDown(index), "↓"),
+        ] {
+            if !lifted && self.hovered == Some(id) {
+                fill_rr(&self.dc, rect, 5.0, theme.hover_bg);
+            }
+            draw_text_s(&self.dc, symbol, &self.fmt_nav, rect, theme.text_secondary);
+        }
+        draw_toggle(
+            &self.dc,
+            toggle,
+            enabled,
+            !lifted && self.hovered == Some(ControlId::StripItemToggle(index)),
+            theme,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3997,7 +4206,6 @@ fn strip_entries(cfg: &AppConfig) -> Vec<(String, String, bool)> {
     let infos = crate::plugin::infos();
     let mut known = vec![
         strip_ids::MEDIA.to_string(),
-        strip_ids::LYRICS.to_string(),
         strip_ids::CLOCK.to_string(),
     ];
     for info in &infos {
@@ -4010,9 +4218,7 @@ fn strip_entries(cfg: &AppConfig) -> Vec<(String, String, bool)> {
         .into_iter()
         .map(|id| {
             let label = if id == strip_ids::MEDIA {
-                "媒体".to_string()
-            } else if id == strip_ids::LYRICS {
-                "歌词".to_string()
+                "媒体与歌词".to_string()
             } else if id == strip_ids::CLOCK {
                 "时钟".to_string()
             } else if let Some(pid) = id.strip_prefix("plugin:") {

@@ -56,7 +56,9 @@ use crate::gfx::GpuContext;
 use crate::island::{IslandEvent, IslandWindow, TIMER_CURSOR_POLL_ID, TIMER_PERF_FRAME_ID};
 use crate::lyrics::{LyricController, LyricTrack, WM_APP_LYRICS_UPDATED};
 use crate::plugin::{self as plugins, host::HostAction};
-use crate::settings::{SettingsAction, SettingsWindow, SETTINGS_TELEMETRY_TIMER_ID};
+use crate::settings::{
+    SettingsAction, SettingsWindow, SETTINGS_DRAG_TIMER_ID, SETTINGS_TELEMETRY_TIMER_ID,
+};
 use crate::smtc::{SmtcController, WM_APP_SMTC_UPDATED};
 use crate::toast::{ToastController, WM_APP_TOAST_RECEIVED};
 use crate::tray::{
@@ -1199,7 +1201,21 @@ unsafe extern "system" fn settings_wndproc(
                 handled = true;
             }
             WM_LBUTTONUP => {
-                if sw.on_lbutton_up(&app.cfg) {
+                let (act, redraw) = sw.on_lbutton_up(&mut app.cfg);
+                if matches!(act, SettingsAction::ConfigChanged) {
+                    let snap = app.smtc.snapshot();
+                    app.island.mark_dirty();
+                    render_island(
+                        &mut app.island,
+                        &app.gpu,
+                        &app.cfg,
+                        &snap,
+                        &app.audio,
+                        app.active_lyric.as_deref(),
+                    );
+                    sw.render(&app.gpu, &app.cfg, &snap, app.island.current_fps);
+                    app.schedule_memory_trim(4);
+                } else if redraw {
                     let snap = app.smtc.snapshot();
                     sw.render(&app.gpu, &app.cfg, &snap, app.island.current_fps);
                     app.schedule_memory_trim(4);
@@ -1209,6 +1225,13 @@ unsafe extern "system" fn settings_wndproc(
             WM_TIMER => {
                 if wparam.0 == SETTINGS_TELEMETRY_TIMER_ID {
                     if sw.should_render_telemetry(app.island.current_fps) {
+                        let snap = app.smtc.snapshot();
+                        sw.render(&app.gpu, &app.cfg, &snap, app.island.current_fps);
+                        app.schedule_memory_trim(4);
+                    }
+                    handled = true;
+                } else if wparam.0 == SETTINGS_DRAG_TIMER_ID {
+                    if sw.tick_strip_drag(0.016) {
                         let snap = app.smtc.snapshot();
                         sw.render(&app.gpu, &app.cfg, &snap, app.island.current_fps);
                         app.schedule_memory_trim(4);

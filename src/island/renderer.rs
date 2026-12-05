@@ -300,7 +300,7 @@ impl Default for LyricRenderState<'_> {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct LyricLayerKinematics {
+pub(crate) struct LyricLayerKinematics {
     dy: f32,
     alpha: f32,
     blur_sigma: f32,
@@ -1000,6 +1000,8 @@ pub struct IslandRenderer {
     wave_in_cache: CachedWaveLayout,
 
     pub layout: IslandLayout,
+    /// 收起态信息栏中可触发展开的内容区（媒体与歌词）。空表示整条胶囊都可展开。
+    expand_hits: Vec<Rect>,
 }
 
 impl IslandRenderer {
@@ -1181,6 +1183,7 @@ impl IslandRenderer {
             wave_out_cache: CachedWaveLayout::default(),
             wave_in_cache: CachedWaveLayout::default(),
             layout: IslandLayout::default(),
+            expand_hits: Vec::new(),
         })
     }
 
@@ -1611,6 +1614,15 @@ impl IslandRenderer {
         false
     }
 
+    /// 该点是否落在收起态里可展开的内容上（媒体封面、歌名、歌词）。
+    /// 信息栏未生效时回退为整条胶囊。
+    pub fn expand_hover_at(&self, x: f32, y: f32) -> bool {
+        if self.expand_hits.is_empty() {
+            return self.layout.contains(x, y, 0.0);
+        }
+        self.expand_hits.iter().any(|r| r.contains(x, y))
+    }
+
     pub fn hit_test(&self, x: f32, y: f32) -> HitTarget {
         let layout = &self.layout;
         if !layout.contains(x, y, 0.0) {
@@ -1734,6 +1746,7 @@ impl IslandRenderer {
         strip: Option<&Strip>,
     ) {
         self.sync_toast_bitmaps(dc, toast);
+        self.expand_hits.clear();
         self.cover_glow_transition = cover_transition;
         let accent_reveal = if media.has_session {
             1.0 - cover_transition
@@ -2215,6 +2228,12 @@ impl IslandRenderer {
                     strip,
                     pill,
                     &plugin_theme,
+                    cover_transition,
+                    lyrics,
+                    kin_out,
+                    kin_in,
+                    prepared_lyric_out.as_ref(),
+                    prepared_lyric_in.as_ref(),
                 );
                 return;
             }
@@ -2279,6 +2298,7 @@ impl IslandRenderer {
                     slide_pill,
                     metadata,
                     cover_transition,
+                    cfg.show_visualizer,
                     lyrics,
                     kin_out,
                     kin_in,
@@ -2688,9 +2708,16 @@ impl IslandRenderer {
         strip: &Strip,
         pill: Rect,
         theme: &wacisland_plugin_api::ThemeInfo,
+        cover_transition: f32,
+        lyrics: LyricRenderState<'_>,
+        kin_out: LyricLayerKinematics,
+        kin_in: LyricLayerKinematics,
+        blurred_out: Option<&(ID2D1Bitmap1, f32, f32)>,
+        blurred_in: Option<&(ID2D1Bitmap1, f32, f32)>,
     ) {
         let is_dark = cfg.is_dark_effective();
         let tone = if is_dark { 0.97 } else { 0.09 };
+        let show_viz = cfg.compact_strip.media_spectrum;
         for seg in &strip.segments {
             let abs = Rect {
                 x: pill.x + seg.rect.x,
@@ -2698,77 +2725,43 @@ impl IslandRenderer {
                 w: seg.rect.w,
                 h: seg.rect.h,
             };
+            // 只有媒体单元算“详情入口”，时钟与插件段不触发展开。
+            if seg.kind == SegmentKind::Media {
+                self.expand_hits.push(abs);
+            }
             match seg.kind {
                 SegmentKind::Media => {
-                    let glyph = super::strip::GLYPH;
-                    let art = Rect {
-                        x: abs.x,
-                        y: abs.y + (abs.h - glyph) * 0.5,
-                        w: glyph,
-                        h: glyph,
-                    };
-                    self.draw_album_art(dc, art, glyph * 0.32, 1.0, is_dark);
                     if strip.vertical {
+                        // 竖排仅 28 DIP，保留封面缩略图。
+                        let glyph = super::strip::GLYPH;
+                        let art = Rect {
+                            x: abs.x + (abs.w - glyph) * 0.5,
+                            y: abs.y + (abs.h - glyph) * 0.5,
+                            w: glyph,
+                            h: glyph,
+                        };
+                        self.draw_album_art(dc, art, glyph * 0.32, 1.0, is_dark);
                         continue;
                     }
-                    let text_x = art.x + glyph + 6.0;
-                    let mut text_w = (abs.x + abs.w - 4.0 - text_x).max(8.0);
-                    if cfg.compact_strip.media_spectrum {
-                        text_w = (text_w - 31.0).max(8.0);
-                        self.draw_visualizer(
-                            dc,
-                            abs.x + abs.w - 27.0,
-                            abs.y + abs.h * 0.5,
-                            23.0,
-                            14.0,
-                            media.is_playing,
-                            spectrum_levels,
-                            1.0,
-                            is_dark,
-                        );
-                    }
-                    unsafe {
-                        self.solid_brush.SetColor(&rgba(tone, tone, tone, 0.96));
-                    }
-                    draw_text(
+                    // 复用原生紧凑布局：封面 · 歌词/歌名 · 频谱，歌词切换动画一并保留。
+                    let header =
+                        MediaHeader::new(abs, abs.w, abs.w, show_viz, false);
+                    self.draw_media_header(
                         dc,
-                        &seg.text,
-                        &self.fmt_compact_title,
-                        D2D_RECT_F {
-                            left: text_x,
-                            top: abs.y,
-                            right: text_x + text_w,
-                            bottom: abs.y + abs.h,
-                        },
-                        &self.solid_brush,
+                        cfg,
+                        media,
+                        spectrum_levels,
+                        &header,
+                        abs,
+                        "",
+                        cover_transition,
+                        show_viz,
+                        lyrics,
+                        kin_out,
+                        kin_in,
+                        blurred_out,
+                        blurred_in,
                     );
-                }
-                SegmentKind::Lyrics => {
-                    unsafe {
-                        self.solid_brush.SetColor(&rgba(tone, tone, tone, 0.92));
-                    }
-                    if strip.vertical {
-                        let center = D2D_RECT_F {
-                            left: abs.x,
-                            top: abs.y,
-                            right: abs.x + abs.w,
-                            bottom: abs.y + abs.h,
-                        };
-                        draw_text(dc, "♪", &self.fmt_idle_sub, center, &self.solid_brush);
-                    } else {
-                        draw_text(
-                            dc,
-                            &seg.text,
-                            &self.fmt_compact_lyric_leading,
-                            D2D_RECT_F {
-                                left: abs.x,
-                                top: abs.y,
-                                right: abs.x + abs.w,
-                                bottom: abs.y + abs.h,
-                            },
-                            &self.solid_brush,
-                        );
-                    }
                 }
                 SegmentKind::Clock => {
                     unsafe {
@@ -3270,6 +3263,7 @@ impl IslandRenderer {
         pill: Rect,
         metadata: &str,
         cover_transition: f32,
+        show_visualizer: bool,
         lyrics: LyricRenderState<'_>,
         kin_out: LyricLayerKinematics,
         kin_in: LyricLayerKinematics,
@@ -3286,7 +3280,7 @@ impl IslandRenderer {
             is_dark,
         );
 
-        if cfg.show_visualizer {
+        if show_visualizer {
             self.draw_visualizer(
                 dc,
                 header.visualizer.x,
@@ -3312,7 +3306,7 @@ impl IslandRenderer {
         // Compact-only real-time synced lyric / KTV countdown (NEVER shown in expanded state!)
         if compact_lyric_alpha > 0.01 {
             let lane_left = header.art.x + header.art.w + LYRIC_GAP_LEFT;
-            let lane_right = if cfg.show_visualizer {
+            let lane_right = if show_visualizer {
                 header.visualizer.x - LYRIC_GAP_RIGHT_VIZ
             } else {
                 pill.x + pill.w - LYRIC_GAP_RIGHT_PLAIN
@@ -3320,7 +3314,7 @@ impl IslandRenderer {
             if lane_right > lane_left + 1.0 {
                 // Keep soft blur halo strictly between album art and visualizer
                 let clip_left = header.art.x + header.art.w + 1.5;
-                let clip_right = if cfg.show_visualizer {
+                let clip_right = if show_visualizer {
                     header.visualizer.x - 1.5
                 } else {
                     pill.x + pill.w - 2.0

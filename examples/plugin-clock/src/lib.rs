@@ -179,9 +179,15 @@ unsafe extern "C" fn plugin_slot_layout(
             .unwrap_or(false);
         let (w, h) = match slot_id {
             slot::IDLE => {
-                // 侧边信息栏只有 28 DIP，退化为一个状态点。
-                let preferred = if avail_w < 60.0 { avail_w } else { 110.0 };
-                (preferred.min(avail_w), 28.0_f32.min(avail_h))
+                // 侧边信息栏只有 28 DIP，退化为一个状态点，不占额外宽度。
+                if avail_w < 60.0 {
+                    return 0;
+                }
+                // 宽度按实际字数估算：数字近似等宽，留出活动点与两侧内边距。
+                let size = FONT_TENTHS.load(Ordering::Relaxed) as f32 / 10.0;
+                let chars = clock_text().chars().count() as f32;
+                let preferred = chars * size * 0.60 + 9.0 + 12.0;
+                (preferred.ceil().min(avail_w), 28.0_f32.min(avail_h))
             }
             // 有媒体时让出角落空间，避免与频谱、标题竞争。
             slot::CORNER => {

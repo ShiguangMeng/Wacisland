@@ -1075,28 +1075,36 @@ impl IslandWindow {
 
         if inside || self.dragging_seek {
             self.outside_mouse_down = false;
+            let mut just_entered = false;
             if !self.pointer_inside_pill {
                 self.pointer_inside_pill = true;
                 self.xiaoyu.notify_user_activity();
                 self.hover_leave_at = None;
-                if cfg.expand_trigger == ExpandTrigger::Hover && !self.expanded {
-                    let pill_growing_into_cursor = (self.width_spring.value
-                        < self.width_spring.target - 0.5
-                        || self.width_spring.velocity > 2.0)
-                        && prev_cursor
-                            .is_some_and(|prev| !cursor_moved_beyond(prev, (pt.x, pt.y), 3));
-                    let suppressed =
-                        self.collapse_cursor_anchor.is_some() || pill_growing_into_cursor;
-                    if !suppressed {
-                        self.hover_enter_at = Some(Instant::now());
-                    }
-                }
+                just_entered = true;
             }
             if cfg.expand_trigger == ExpandTrigger::Hover && !self.expanded {
-                if let Some(t0) = self.hover_enter_at {
-                    if t0.elapsed().as_millis() >= cfg.expand_delay_ms as u128 {
-                        self.set_expanded(true);
+                // 仅当指针停在媒体内容（封面、歌名、歌词）上才计时展开；
+                // 划过时钟或插件段不应弹出媒体详情。
+                if self.renderer.expand_hover_at(lx, ly) {
+                    if self.hover_enter_at.is_none() {
+                        let pill_growing_into_cursor = just_entered
+                            && (self.width_spring.value < self.width_spring.target - 0.5
+                                || self.width_spring.velocity > 2.0)
+                            && prev_cursor
+                                .is_some_and(|prev| !cursor_moved_beyond(prev, (pt.x, pt.y), 3));
+                        let suppressed =
+                            self.collapse_cursor_anchor.is_some() || pill_growing_into_cursor;
+                        if !suppressed {
+                            self.hover_enter_at = Some(Instant::now());
+                        }
                     }
+                    if let Some(t0) = self.hover_enter_at {
+                        if t0.elapsed().as_millis() >= cfg.expand_delay_ms as u128 {
+                            self.set_expanded(true);
+                        }
+                    }
+                } else {
+                    self.hover_enter_at = None;
                 }
             }
             let new_hit = self.renderer.hit_test(lx, ly);
@@ -1342,7 +1350,6 @@ impl IslandWindow {
         let infos = crate::plugin::infos();
         let mut known = vec![
             strip_ids::MEDIA.to_string(),
-            strip_ids::LYRICS.to_string(),
             strip_ids::CLOCK.to_string(),
         ];
         for info in &infos {
@@ -1379,6 +1386,7 @@ impl IslandWindow {
                 } else {
                     media.title.clone()
                 };
+                // 媒体与歌词是一个单元：封面 · 歌词/歌名 · 频谱，宽度取两者较宽者。
                 let width = if vertical {
                     strip::SIDE_W
                 } else {
@@ -1386,39 +1394,24 @@ impl IslandWindow {
                         .renderer
                         .measure_compact_title_width(gpu, &title)
                         .min(220.0);
-                    strip::GLYPH
-                        + 6.0
-                        + title_w
+                    let lyric_w = lyric_text
+                        .as_deref()
+                        .map(|t| self.renderer.measure_compact_lyric_width(gpu, t).min(260.0))
+                        .unwrap_or(0.0);
+                    // 与 MediaHeader 紧凑布局对齐：左侧 31 DIP 起绘制，右侧预留频谱。
+                    31.0
+                        + title_w.max(lyric_w)
                         + if cfg.compact_strip.media_spectrum {
-                            31.0
+                            32.0
                         } else {
-                            0.0
+                            8.0
                         }
-                        + 4.0
                 };
                 items.push(strip::Measured {
                     id,
                     kind: strip::SegmentKind::Media,
                     width,
                     text: title,
-                });
-            } else if id == strip_ids::LYRICS {
-                let Some(text) = lyric_text.clone() else {
-                    continue;
-                };
-                let width = if vertical {
-                    strip::SIDE_W
-                } else {
-                    self.renderer
-                        .measure_compact_lyric_width(gpu, &text)
-                        .min(260.0)
-                        + 8.0
-                };
-                items.push(strip::Measured {
-                    id,
-                    kind: strip::SegmentKind::Lyrics,
-                    width,
-                    text,
                 });
             } else if id == strip_ids::CLOCK {
                 let st = unsafe { GetLocalTime() };

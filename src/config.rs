@@ -180,40 +180,53 @@ impl Default for CompactStrip {
 
 /// 内置收起态内容段的稳定 id。
 pub mod strip_ids {
+    /// 媒体与歌词合并单元：一个可排序、可开关的整体。
     pub const MEDIA: &str = "builtin.media";
+    /// 歌词子段，只在合并单元内部使用，不出现在排序列表中。
     pub const LYRICS: &str = "builtin.lyrics";
     pub const CLOCK: &str = "builtin.clock";
 
     pub fn plugin(id: &str) -> String {
         format!("plugin:{id}")
     }
+
+    /// 旧配置里歌词曾独立成段，统一归并到媒体单元。
+    pub fn unit_id(id: &str) -> &str {
+        if id == LYRICS {
+            MEDIA
+        } else {
+            id
+        }
+    }
 }
 
 impl CompactStrip {
-    /// 默认顺序：媒体、歌词、时钟。
+    /// 默认顺序：媒体与歌词、时钟。
     pub fn default_order() -> Vec<String> {
-        vec![
-            strip_ids::MEDIA.to_string(),
-            strip_ids::LYRICS.to_string(),
-            strip_ids::CLOCK.to_string(),
-        ]
+        vec![strip_ids::MEDIA.to_string(), strip_ids::CLOCK.to_string()]
     }
 
+    /// 禁用判断以合并单元为准：关掉媒体单元会同时隐藏歌词子段。
     pub fn is_disabled(&self, id: &str) -> bool {
-        self.disabled.iter().any(|d| d == id)
+        let unit = strip_ids::unit_id(id);
+        self.disabled
+            .iter()
+            .any(|d| strip_ids::unit_id(d) == unit)
     }
 
     /// 归一化顺序：补齐缺失的内置项，过滤未知项由调用方处理。
     pub fn resolved_order(&self, known: &[String]) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for id in &self.order {
-            if known.iter().any(|k| k == id) && !out.contains(id) {
-                out.push(id.clone());
+            let unit = strip_ids::unit_id(id);
+            if known.iter().any(|k| k == unit) && !out.iter().any(|o| o == unit) {
+                out.push(unit.to_string());
             }
         }
         for id in known {
-            if !out.contains(id) {
-                out.push(id.clone());
+            let unit = strip_ids::unit_id(id);
+            if !out.iter().any(|o| o == unit) {
+                out.push(unit.to_string());
             }
         }
         out

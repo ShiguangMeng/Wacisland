@@ -17,8 +17,8 @@ pub const SIDE_W: f32 = 28.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SegmentKind {
+    /// 媒体与歌词合并单元：封面 · 歌词/歌名 · 频谱。
     Media,
-    Lyrics,
     Clock,
     Plugin(usize),
 }
@@ -53,7 +53,10 @@ pub fn layout_horizontal(items: Vec<Measured>, spacing: f32) -> Strip {
     let count = items.len();
     let mut x = EDGE_PAD;
     let mut segments = Vec::with_capacity(count);
-    for item in items {
+    for (i, item) in items.into_iter().enumerate() {
+        if i > 0 {
+            x += spacing;
+        }
         let width = item.width.max(8.0);
         segments.push(Segment {
             id: item.id,
@@ -66,12 +69,12 @@ pub fn layout_horizontal(items: Vec<Measured>, spacing: f32) -> Strip {
                 h: ROW_H,
             },
         });
-        x += width + spacing;
+        x += width;
     }
     let width = if count == 0 {
         EDGE_PAD * 2.0
     } else {
-        x - spacing + EDGE_PAD
+        x + EDGE_PAD
     };
     Strip {
         segments,
@@ -86,7 +89,10 @@ pub fn layout_vertical(items: Vec<Measured>, spacing: f32) -> Strip {
     let count = items.len();
     let mut y = SIDE_PAD;
     let mut segments = Vec::with_capacity(count);
-    for item in items {
+    for (i, item) in items.into_iter().enumerate() {
+        if i > 0 {
+            y += spacing;
+        }
         segments.push(Segment {
             id: item.id,
             kind: item.kind,
@@ -98,12 +104,12 @@ pub fn layout_vertical(items: Vec<Measured>, spacing: f32) -> Strip {
                 h: ROW_H,
             },
         });
-        y += ROW_H + spacing;
+        y += ROW_H;
     }
     let height = if count == 0 {
         SIDE_PAD * 2.0
     } else {
-        y - spacing + SIDE_PAD
+        y + SIDE_PAD
     };
     Strip {
         segments,
