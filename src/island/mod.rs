@@ -371,6 +371,8 @@ pub struct IslandWindow {
     strip_anchor_x: Option<f32>,
     /// 上一帧信息栏是否生效：用于区分「刚进入信息栏」与「句长变化」。
     strip_prev_active: bool,
+    /// 本次展开是否由信息栏里的内置段（小雨/时钟）触发，决定展开页展示哪张卡。
+    expanded_focus: Option<renderer::StripFocus>,
 }
 
 impl IslandWindow {
@@ -584,6 +586,7 @@ impl IslandWindow {
                 strip_frame: None,
                 strip_anchor_x: None,
                 strip_prev_active: false,
+                expanded_focus: None,
             })
         }
     }
@@ -652,6 +655,8 @@ impl IslandWindow {
                 self.collapse_cursor_anchor = None;
             } else {
                 self.expand_hover_bridge = None;
+                // 收起后不再保留段级详情选择，下次展开重新按落点判定。
+                self.expanded_focus = None;
                 let mut pt = POINT::default();
                 if unsafe { GetCursorPos(&mut pt).is_ok() } {
                     self.collapse_cursor_anchor = Some((pt.x, pt.y));
@@ -1313,6 +1318,12 @@ impl IslandWindow {
             }
             HitTarget::PillBody => {
                 if cfg.expand_trigger == ExpandTrigger::Click || !self.expanded {
+                    // 点在信息栏的小雨/时钟段上就进各自的详情卡；点媒体段或空白仍看媒体。
+                    self.expanded_focus = if self.expanded {
+                        None
+                    } else {
+                        self.renderer.strip_focus_at(lx, ly)
+                    };
                     self.set_expanded(!self.expanded);
                 } else {
                     self.set_expanded(false);
@@ -2207,6 +2218,7 @@ impl IslandWindow {
             liquid_glass_prepass,
             lyric_track,
             strip_snapshot.as_ref().filter(|strip| !strip.is_empty()),
+            self.expanded_focus,
         );
 
         // Non-blocking Present(0, 0) for CreateSwapChainForComposition:

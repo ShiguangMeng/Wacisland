@@ -1039,6 +1039,15 @@ pub struct IslandRenderer {
     pub layout: IslandLayout,
     /// 收起态信息栏中可触发展开的内容区（媒体与歌词）。空表示整条胶囊都可展开。
     expand_hits: Vec<Rect>,
+    /// 信息栏中点击后应展示自身详情卡的内置段（小雨、时钟）。
+    strip_focus_hits: Vec<(Rect, StripFocus)>,
+}
+
+/// 信息栏段点击后要展示哪张内置详情卡。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripFocus {
+    Xiaoyu,
+    Clock,
 }
 
 impl IslandRenderer {
@@ -1234,6 +1243,7 @@ impl IslandRenderer {
             wave_in_cache: CachedWaveLayout::default(),
             layout: IslandLayout::default(),
             expand_hits: Vec::new(),
+            strip_focus_hits: Vec::new(),
         })
     }
 
@@ -1703,6 +1713,14 @@ impl IslandRenderer {
         self.expand_hits.iter().any(|r| r.contains(x, y))
     }
 
+    /// 该点落在信息栏的哪个内置段上（仅小雨、时钟；媒体段走展开逻辑）。
+    pub fn strip_focus_at(&self, x: f32, y: f32) -> Option<StripFocus> {
+        self.strip_focus_hits
+            .iter()
+            .find(|(r, _)| r.contains(x, y))
+            .map(|(_, focus)| *focus)
+    }
+
     pub fn hit_test(&self, x: f32, y: f32) -> HitTarget {
         let layout = &self.layout;
         if !layout.contains(x, y, 0.0) {
@@ -1824,9 +1842,11 @@ impl IslandRenderer {
         liquid_glass_prepass: bool,
         lyric_track: Option<&crate::lyrics::LyricTrack>,
         strip: Option<&Strip>,
+        expanded_focus: Option<StripFocus>,
     ) {
         self.sync_toast_bitmaps(dc, toast);
         self.expand_hits.clear();
+        self.strip_focus_hits.clear();
         self.cover_glow_transition = cover_transition;
         let accent_reveal = if media.has_session {
             1.0 - cover_transition
@@ -2435,8 +2455,9 @@ impl IslandRenderer {
                     seek_preview,
                     xiaoyu,
                     idle_expanded_width,
+                    expanded_focus,
                 );
-                if media.has_session {
+                if media.has_session && expanded_focus.is_none() {
                     renderer.draw_session_pager_bars(
                         dc,
                         cfg,
@@ -2867,6 +2888,8 @@ impl IslandRenderer {
                     );
                 }
                 SegmentKind::Xiaoyu => {
+                    // 点击小雨段直接进它自己的详情卡，而不是媒体详情。
+                    self.strip_focus_hits.push((abs, StripFocus::Xiaoyu));
                     let glyph = super::strip::GLYPH;
                     if let Some(frame) = xiaoyu {
                         // 复用同一只会动的小雨：把整帧平移到段的头像位置。
@@ -2906,6 +2929,7 @@ impl IslandRenderer {
                     }
                 }
                 SegmentKind::Clock => {
+                    self.strip_focus_hits.push((abs, StripFocus::Clock));
                     unsafe {
                         self.solid_brush.SetColor(&rgba(tone, tone, tone, 0.92));
                     }
@@ -4091,7 +4115,15 @@ impl IslandRenderer {
         seek_preview: Option<f32>,
         xiaoyu: Option<&XiaoyuFrame>,
         idle_expanded_width: f32,
+        focus: Option<StripFocus>,
     ) {
+        // 点击小雨/时钟段时，即使有媒体会话也展示对应内置卡。
+        let xiaoyu = if matches!(focus, Some(StripFocus::Clock)) {
+            None
+        } else {
+            xiaoyu
+        };
+        let idle_card = !media.has_session || focus.is_some();
         let is_dark = cfg.is_dark_effective();
         let side_mode = self.layout.side_shape.is_some();
         let fg_primary = if is_dark {
@@ -4106,7 +4138,7 @@ impl IslandRenderer {
         };
         let icon_hex = if is_dark { 0xF4F4F5 } else { 0x18181B };
 
-        if !media.has_session {
+        if idle_card {
             // --- Expanded Idle Quick Card (adaptive width for Xiaoyu so both lines never truncate) ---
             if let Some(xy) = xiaoyu {
                 let headline = xy
