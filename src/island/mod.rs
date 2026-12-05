@@ -370,10 +370,6 @@ pub struct IslandWindow {
     xiaoyu: XiaoyuController,
     /// 收起态信息栏布局（覆盖层，None 表示使用单内容布局）。
     strip_frame: Option<strip::Strip>,
-    /// 信息栏宽度随歌词变化时锚定的左端，避免整条胶囊左右平移。
-    strip_anchor_x: Option<f32>,
-    /// 当前锚点对应的段集合；段增删时重新开始居中，避免岛体整体右移。
-    strip_anchor_key: Option<String>,
     /// 上一帧信息栏是否生效：用于区分「刚进入信息栏」与「句长变化」。
     strip_prev_active: bool,
     /// 本次展开是否由信息栏里的内置段（小雨/时钟）触发，决定展开页展示哪张卡。
@@ -602,8 +598,6 @@ impl IslandWindow {
                 canvas_shrink_eligible_at: None,
                 xiaoyu,
                 strip_frame: None,
-                strip_anchor_x: None,
-                strip_anchor_key: None,
                 strip_prev_active: false,
                 expanded_focus: None,
                 expand_min_width: None,
@@ -2326,33 +2320,7 @@ impl IslandWindow {
         } else {
             (self.canvas_w_dip, self.canvas_h_dip)
         };
-        let mut pill = place_pill(cfg, canvas, w, h);
-        if strip_active && !side_mode && !self.expanded {
-            // 歌词句长变化时宽度随之变化；锚定左端让胶囊只向右伸缩。
-            // 展开态必须回到居中，否则窄的详情卡会整体贴在信息栏左端、看起来向右偏移。
-            // 段集合变化（插件开关、排序调整）时锚点失效，重新按新宽度居中。
-            let key = self.strip_frame.as_ref().map(|strip| {
-                strip
-                    .segments
-                    .iter()
-                    .map(|seg| seg.id.as_str())
-                    .collect::<Vec<_>>()
-                    .join("|")
-            });
-            if key != self.strip_anchor_key {
-                self.strip_anchor_x = None;
-                self.strip_anchor_key = key;
-            }
-            let anchor = *self.strip_anchor_x.get_or_insert(pill.x);
-            if anchor >= 2.0 && anchor + w <= canvas.0 - 2.0 {
-                pill.x = anchor;
-            } else {
-                self.strip_anchor_x = Some(pill.x);
-            }
-        } else {
-            self.strip_anchor_x = None;
-            self.strip_anchor_key = None;
-        }
+        let pill = place_pill(cfg, canvas, w, h);
         let pixels = Rect {
             x: pill.x * scale,
             y: pill.y * scale,
