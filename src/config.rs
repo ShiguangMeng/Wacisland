@@ -359,6 +359,13 @@ impl AppConfig {
         }
     }
 
+    /// 信息栏是否承载小雨助手段：信息栏开启且未在内容列表里关掉它。
+    ///
+    /// 信息栏里各内容并存，小雨不再与媒体、待机内容互斥。
+    pub fn strip_shows_xiaoyu(&self) -> bool {
+        self.compact_strip.enabled && !self.compact_strip.is_disabled(strip_ids::XIAOYU)
+    }
+
     /// Effective lyric transition mode: Performance Mode forces Slide-only (no blur).
     pub fn effective_lyric_transition(&self) -> LyricTransition {
         if self.performance_mode {

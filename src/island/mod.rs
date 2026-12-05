@@ -504,7 +504,7 @@ impl IslandWindow {
                 .map(|d| d.as_nanos() as u64)
                 .unwrap_or(0x5EED_CAFE_u64);
             let mut xiaoyu = XiaoyuController::new(seed);
-            if cfg.shows_xiaoyu() {
+            if cfg.shows_xiaoyu() || cfg.strip_shows_xiaoyu() {
                 xiaoyu.start_enter(XIAOYU_COMPACT_REST_W);
             }
 
@@ -1417,12 +1417,8 @@ impl IslandWindow {
                     text: title,
                 });
             } else if id == strip_ids::XIAOYU {
-                // 小雨是待机内容：只在没有媒体会话、待机设为小雨时上岛。
-                if cfg.idle_content != IdleContent::Xiaoyu
-                    || media.has_session
-                    || self.active_toast.is_some()
-                    || !self.xiaoyu.is_visible()
-                {
+                // 信息栏里小雨是独立单元：媒体播放时也照常上岛，只受可见性约束。
+                if self.active_toast.is_some() || !self.xiaoyu.is_visible() {
                     continue;
                 }
                 let headline = self.xiaoyu_headline();
@@ -1433,7 +1429,8 @@ impl IslandWindow {
                     width: if vertical {
                         strip::SIDE_W
                     } else {
-                        22.0 + text_w + 6.0
+                        // 问候语长短差异很大：给一个上限，超长由省略号收尾，避免整条胶囊反复伸缩。
+                        (22.0 + text_w + 6.0).clamp(48.0, 208.0)
                     },
                     text: headline.to_string(),
                 });
@@ -1709,15 +1706,17 @@ impl IslandWindow {
         if !side_mode && media.has_session && !media.title.trim().is_empty() {
             let _ = self.renderer.measure_compact_title_width(gpu, &media.title);
         }
-        // Manage Xiaoyu Assistant lifecycle (enter on idle Xiaoyu, playful exit when switching to Time/Blank)
+        // Manage Xiaoyu Assistant lifecycle. 信息栏里小雨是常驻单元，
+        // 不再被媒体会话或「待机内容」选项挤掉；关掉信息栏才退回原待机逻辑。
         let was_xiaoyu_visible = self.xiaoyu.is_visible();
-        if media.has_session || self.active_toast.is_some() {
+        let strip_xiaoyu = cfg.strip_shows_xiaoyu();
+        if !strip_xiaoyu && (media.has_session || self.active_toast.is_some()) {
             if self.xiaoyu.is_visible() {
                 self.xiaoyu.hide_immediately();
                 self.renderer.release_xiaoyu_resources();
                 self.dirty = true;
             }
-        } else if cfg.shows_xiaoyu() {
+        } else if strip_xiaoyu || cfg.shows_xiaoyu() {
             if !self.xiaoyu.is_visible() || self.xiaoyu.is_exiting() {
                 self.xiaoyu.start_enter(XIAOYU_COMPACT_REST_W);
                 self.dirty = true;
@@ -2159,9 +2158,10 @@ impl IslandWindow {
             karaoke_scan: self.lyric_karaoke_scan,
         };
 
-        let xiaoyu_frame = if !media.has_session
-            && self.active_toast.is_none()
+        // 展开态只有待机内容本就选了小雨时才把它当成展开卡内容；否则交回时钟卡。
+        let xiaoyu_frame = if self.active_toast.is_none()
             && self.xiaoyu.is_visible()
+            && (!self.expanded || cfg.shows_xiaoyu())
         {
             Some(
                 self.xiaoyu
