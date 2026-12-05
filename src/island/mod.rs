@@ -375,6 +375,8 @@ pub struct IslandWindow {
     strip_prev_active: bool,
     /// 本次展开是否由信息栏里的内置段（小雨/时钟）触发，决定展开页展示哪张卡。
     expanded_focus: Option<renderer::StripFocus>,
+    /// 段点击展开时的宽度下限：卡片不能比收起态信息栏窄，否则鼠标会掉到岛外。
+    expand_min_width: Option<f32>,
 }
 
 impl IslandWindow {
@@ -600,6 +602,7 @@ impl IslandWindow {
                 strip_anchor_x: None,
                 strip_prev_active: false,
                 expanded_focus: None,
+                expand_min_width: None,
             })
         }
     }
@@ -670,6 +673,7 @@ impl IslandWindow {
                 self.expand_hover_bridge = None;
                 // 收起后不再保留段级详情选择，下次展开重新按落点判定。
                 self.expanded_focus = None;
+                self.expand_min_width = None;
                 let mut pt = POINT::default();
                 if unsafe { GetCursorPos(&mut pt).is_ok() } {
                     self.collapse_cursor_anchor = Some((pt.x, pt.y));
@@ -1400,6 +1404,9 @@ impl IslandWindow {
                     } else {
                         self.renderer.strip_focus_at(lx, ly)
                     };
+                    self.expand_min_width = self
+                        .expanded_focus
+                        .map(|_| self.width_spring.target.max(self.width_spring.value));
                     self.set_expanded(!self.expanded);
                 } else {
                     self.set_expanded(false);
@@ -1950,7 +1957,7 @@ impl IslandWindow {
             0.0
         };
         let mut side_lyric_overflow = 0.0;
-        let (expanded_width, expanded_h, expanded_r) = if side_mode {
+        let (mut expanded_width, expanded_h, expanded_r) = if side_mode {
             let width = if side_media_expanded {
                 let content_w = match &self.lyric_current {
                     LyricSlotOwned::Text(text) => {
@@ -1991,6 +1998,9 @@ impl IslandWindow {
         } else {
             (264.0, 66.0, 22.0)
         };
+        if let Some(min_w) = self.expand_min_width {
+            expanded_width = expanded_width.max(min_w);
+        }
         let (side_lyric_offset, side_scroll_active) = if side_lyric_overflow > 0.0 {
             let start = *self.side_lyric_scroll_since.get_or_insert(now);
             let travel = ((now - start).as_secs_f32() - 0.65).max(0.0) * 56.0;
