@@ -367,6 +367,9 @@ pub struct IslandWindow {
     xiaoyu: XiaoyuController,
     /// 收起态信息栏布局（覆盖层，None 表示使用单内容布局）。
     strip_frame: Option<strip::Strip>,
+    /// 媒体单元的 lane 宽度缓存：同一首歌内固定，避免逐句切换时胶囊宽度抖动。
+    strip_media_lane: f32,
+    strip_media_track: u64,
 }
 
 impl IslandWindow {
@@ -578,6 +581,8 @@ impl IslandWindow {
                 canvas_shrink_eligible_at: None,
                 xiaoyu,
                 strip_frame: None,
+                strip_media_lane: 0.0,
+                strip_media_track: 0,
             })
         }
     }
@@ -1392,17 +1397,28 @@ impl IslandWindow {
                 let width = if vertical {
                     strip::SIDE_W
                 } else {
-                    let title_w = self
-                        .renderer
-                        .measure_compact_title_width(gpu, &title)
-                        .min(220.0);
-                    let lyric_w = lyric_text
-                        .as_deref()
-                        .map(|t| self.renderer.measure_compact_lyric_width(gpu, t).min(260.0))
-                        .unwrap_or(0.0);
+                    // lane 宽度在同一首歌内固定：歌词逐句切换不改变胶囊总宽。
+                    let rev = media.track_revision;
+                    let cached = self.strip_media_lane;
+                    let lane = if self.strip_media_track != rev || cached <= 0.0 {
+                        let title_w = self
+                            .renderer
+                            .measure_compact_title_width(gpu, &title)
+                            .min(220.0);
+                        let lyric_w = lyric_text
+                            .as_deref()
+                            .map(|t| self.renderer.measure_compact_lyric_width(gpu, t).min(260.0))
+                            .unwrap_or(0.0);
+                        let lane = title_w.max(lyric_w).max(150.0);
+                        self.strip_media_track = rev;
+                        self.strip_media_lane = lane;
+                        lane
+                    } else {
+                        cached
+                    };
                     // 与 MediaHeader 紧凑布局对齐：左侧 31 DIP 起绘制，右侧预留频谱。
                     31.0
-                        + title_w.max(lyric_w)
+                        + lane
                         + if cfg.compact_strip.media_spectrum {
                             32.0
                         } else {
