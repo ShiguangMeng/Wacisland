@@ -1487,11 +1487,15 @@ impl IslandWindow {
                 let width = if vertical {
                     strip::SIDE_W
                 } else {
+                    // 宽度只跟随“当前句”：旧句还在滑出时也立刻缩到新句宽，
+                    // 否则短句要等整段过渡结束才收缩，看起来就是延迟。
                     let mut lyric_w: f32 = 0.0;
-                    for slot in [&self.lyric_outgoing, &self.lyric_current] {
-                        if let LyricSlotOwned::Text(text) = slot {
-                            lyric_w = lyric_w
-                                .max(self.renderer.measure_compact_lyric_width(gpu, text));
+                    if let LyricSlotOwned::Text(text) = &self.lyric_current {
+                        lyric_w = self.renderer.measure_compact_lyric_width(gpu, text);
+                    }
+                    if lyric_w <= 0.5 {
+                        if let LyricSlotOwned::Text(text) = &self.lyric_outgoing {
+                            lyric_w = self.renderer.measure_compact_lyric_width(gpu, text);
                         }
                     }
                     let title_w = self.renderer.measure_compact_title_width(gpu, &title);
@@ -1524,7 +1528,7 @@ impl IslandWindow {
                         strip::SIDE_W
                     } else {
                         // 问候语长短差异很大：给一个上限，超长由省略号收尾，避免整条胶囊反复伸缩。
-                        (22.0 + text_w + 6.0).clamp(48.0, 208.0)
+                        (20.0 + text_w + 4.0).clamp(46.0, 206.0)
                     },
                     text: headline.to_string(),
                 });
@@ -1548,10 +1552,10 @@ impl IslandWindow {
                     kind: strip::SegmentKind::Clock,
                     width: if vertical {
                         strip::SIDE_W
-                    } else if cfg.use_24h_time {
-                        44.0
                     } else {
-                        62.0
+                        // 按实际文字宽度收边，避免固定宽度留下大片空白。
+                        (self.renderer.measure_compact_title_width(gpu, &clock) + 8.0)
+                            .clamp(30.0, 72.0)
                     },
                     text: clock,
                 });

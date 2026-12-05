@@ -171,7 +171,7 @@ impl Default for CompactStrip {
         Self {
             enabled: true,
             media_spectrum: true,
-            spacing: 8.0,
+            spacing: 4.0,
             order: Vec::new(),
             disabled: Vec::new(),
         }
@@ -439,10 +439,14 @@ impl AppConfig {
     }
 
     pub fn sanitize(&mut self) {
+        // 旧默认间距 8 偏松：没有界面可调，统一迁移到新的紧凑默认值。
+        if self.compact_strip.spacing == 8.0 {
+            self.compact_strip.spacing = 4.0;
+        }
         self.compact_strip.spacing = if self.compact_strip.spacing.is_finite() {
             (self.compact_strip.spacing.clamp(0.0, 24.0) * 2.0).round() / 2.0
         } else {
-            8.0
+            4.0
         };
         self.blur_strength = self.blur_strength.clamp(ACRYLIC_BLUR_MIN, ACRYLIC_BLUR_MAX);
         self.glass_opacity = self
