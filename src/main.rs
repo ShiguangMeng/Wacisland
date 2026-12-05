@@ -900,11 +900,18 @@ unsafe extern "system" fn island_wndproc(
                 let scale = app.island.dpi_scale();
                 let lx = loword_i32(lparam) as f32 / scale;
                 let ly = hiword_i32(lparam) as f32 / scale;
-                if let Some((_, idx, action)) = plugins::render::hit(lx, ly) {
-                    plugins::run_action(idx, action);
-                    app.handle_plugin_actions();
-                    handled = true;
-                    return;
+                // 点在信息栏插件段上时优先打开它的详情页，而不是触发段内动作。
+                let on_plugin_segment = matches!(
+                    app.island.strip_focus_at(lx, ly),
+                    Some(crate::island::renderer::StripFocus::Plugin(_))
+                );
+                if !on_plugin_segment {
+                    if let Some((_, idx, action)) = plugins::render::hit(lx, ly) {
+                        plugins::run_action(idx, action);
+                        app.handle_plugin_actions();
+                        handled = true;
+                        return;
+                    }
                 }
                 let snap = app.smtc.snapshot();
                 let ev = app.island.on_lbutton_up(

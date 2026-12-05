@@ -54,6 +54,7 @@ pub struct PluginInfo {
     pub loaded: bool,
     pub slots: Vec<u32>,
     pub settings: Vec<SettingSpec>,
+    pub detail_settings: Vec<SettingSpec>,
     pub source: PathBuf,
     pub error: Option<String>,
     pub failures: u32,
@@ -112,6 +113,17 @@ fn with_manager<R>(f: impl FnOnce(&mut Manager) -> R) -> Option<R> {
     MANAGER.with(|m| m.borrow_mut().as_mut().map(f))
 }
 
+/// 插件是否声明了某个槽位。信息栏点击时用它决定是否进插件详情页。
+pub fn declares_slot(idx: usize, id: u32) -> bool {
+    with_manager(|mgr| {
+        mgr.plugins
+            .get(idx)
+            .map(|p| p.slots.contains(&id) && p.initialized)
+            .unwrap_or(false)
+    })
+    .unwrap_or(false)
+}
+
 pub fn is_ready() -> bool {
     MANAGER.with(|m| m.borrow().is_some())
 }
@@ -133,6 +145,7 @@ pub fn infos() -> Vec<PluginInfo> {
                         loaded: p.is_loaded(),
                         slots: p.slots.clone(),
                         settings: p.manifest.settings.clone(),
+                        detail_settings: p.manifest.detail_settings.clone(),
                         source: p.source.clone(),
                         error: p.last_error.clone(),
                         failures: p.failures,

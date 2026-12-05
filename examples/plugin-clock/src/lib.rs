@@ -18,6 +18,8 @@ static HOST: AtomicPtr<HostApi> = AtomicPtr::new(std::ptr::null_mut());
 static SHOW_SECONDS: AtomicBool = AtomicBool::new(true);
 static STYLE_12H: AtomicBool = AtomicBool::new(false);
 static FONT_TENTHS: AtomicU32 = AtomicU32::new(140);
+/// 插件详情页是否显示底部提示文字（detail_settings 演示项）。
+static DETAIL_HINT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 macro_rules! guarded {
     ($fallback:expr, $body:block) => {
@@ -134,6 +136,9 @@ unsafe extern "C" fn plugin_init(api: *const HostApi) -> i32 {
                 FONT_TENTHS.store((size * 10.0).round() as u32, Ordering::Relaxed);
             }
         }
+        if let Some(v) = read("detail_show_hint") {
+            DETAIL_HINT.store(v.trim() == "true", Ordering::Relaxed);
+        }
         log(0, "clock plugin initialized");
         status::OK
     })
@@ -198,6 +203,8 @@ unsafe extern "C" fn plugin_slot_layout(
                 (16.0_f32.min(avail_w), 16.0_f32.min(avail_h))
             }
             slot::EXPANDED_PANEL => (avail_w.max(120.0), 24.0_f32.min(avail_h)),
+            // 详情页：整卡区域，插件自己决定排版。
+            slot::DETAIL => (avail_w.max(80.0), avail_h.max(40.0)),
             // 完整形态接管：自行决定胶囊尺寸（宿主钳制在 72–屏幕宽、28–140 DIP）。
             slot::FULL => (220.0_f32.min(avail_w), 56.0_f32.min(avail_h.max(56.0))),
             _ => return 0,
@@ -307,6 +314,54 @@ unsafe extern "C" fn plugin_slot_paint(
                     text::WEIGHT_REGULAR,
                     theme.text_muted,
                     text::ALIGN_CENTER,
+                );
+                1
+            }
+            slot::DETAIL => {
+                let label = clock_text();
+                let show_hint = DETAIL_HINT.load(Ordering::Relaxed);
+                let title_size = if show_hint { 30.0 } else { 34.0 };
+                (draw.fill_rrect)(
+                    draw.ctx,
+                    x,
+                    y,
+                    w,
+                    h,
+                    16.0,
+                    color::with_alpha(theme.surface, 0.22),
+                );
+                (draw.text)(
+                    draw.ctx,
+                    BorrowedStr::new(&label),
+                    x,
+                    y + h * 0.14,
+                    w,
+                    h * 0.46,
+                    title_size,
+                    text::WEIGHT_SEMIBOLD,
+                    theme.text_primary,
+                    text::ALIGN_CENTER,
+                );
+                if show_hint {
+                    (draw.text)(
+                        draw.ctx,
+                        BorrowedStr::new("示例插件详情页 · 由插件整卡自绘"),
+                        x,
+                        y + h * 0.64,
+                        w,
+                        h * 0.22,
+                        11.0,
+                        text::WEIGHT_MEDIUM,
+                        theme.text_muted,
+                        text::ALIGN_CENTER,
+                    );
+                }
+                (draw.fill_circle)(
+                    draw.ctx,
+                    x + w - 16.0,
+                    y + 14.0,
+                    2.5,
+                    color::with_alpha(theme.accent, 0.85),
                 );
                 1
             }
@@ -442,6 +497,7 @@ unsafe extern "C" fn plugin_settings_set(key: BorrowedStr, value: BorrowedStr) -
         match key.as_str() {
             "show_seconds" => SHOW_SECONDS.store(raw == "true", Ordering::Relaxed),
             "clock_style" => STYLE_12H.store(raw.contains("12h"), Ordering::Relaxed),
+            "detail_show_hint" => DETAIL_HINT.store(raw == "true", Ordering::Relaxed),
             "font_size" => {
                 if let Ok(size) = raw.parse::<f32>() {
                     FONT_TENTHS.store((size * 10.0).round().clamp(80.0, 320.0) as u32, Ordering::Relaxed);

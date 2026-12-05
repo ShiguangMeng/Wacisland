@@ -35,6 +35,8 @@ pub struct PluginManifest {
     pub capabilities: Vec<String>,
     pub ui: UiSpec,
     pub settings: Vec<SettingSpec>,
+    /// 详情页专属配置：显示在该插件设置页的「详情页」分区，由插件自行声明。
+    pub detail_settings: Vec<SettingSpec>,
     /// 宿主最低版本要求，形如 `0.5.0`。
     pub min_host: Option<String>,
     /// 缺省启用状态。
@@ -54,6 +56,7 @@ impl Default for PluginManifest {
             capabilities: Vec::new(),
             ui: UiSpec::default(),
             settings: Vec::new(),
+            detail_settings: Vec::new(),
             min_host: None,
             enabled: true,
             hot_reload: true,

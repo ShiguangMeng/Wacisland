@@ -16,7 +16,8 @@
   ],
   "ui": {
     "slots": [
-      "idle"
+      "idle",
+      "detail"
     ],
     "priority": 10
   },
@@ -66,6 +67,19 @@
     {
       "type": "label",
       "text": "点击待机时钟可在 12/24 小时制之间切换。"
+    }
+  ],
+  "detail_settings": [
+    {
+      "type": "toggle",
+      "key": "detail_show_hint",
+      "label": "显示提示文字",
+      "description": "在插件详情页底部显示一行说明",
+      "default": true
+    },
+    {
+      "type": "label",
+      "text": "详情页完全由插件绘制，宿主只提供尺寸与主题。"
     }
   ]
 }

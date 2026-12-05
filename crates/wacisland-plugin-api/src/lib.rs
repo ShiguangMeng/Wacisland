@@ -135,6 +135,8 @@ pub mod slot {
     pub const CORNER: u32 = 2;
     /// 完整形态接管：插件自行决定胶囊尺寸与全部绘制。
     pub const FULL: u32 = 3;
+    /// 详情页：点击信息栏里该插件的段后，整卡绘制自己的详情内容。
+    pub const DETAIL: u32 = 4;
 
     pub fn from_name(name: &str) -> Option<u32> {
         Some(match name {
@@ -142,6 +144,7 @@ pub mod slot {
             "expanded" | "expanded_panel" => EXPANDED_PANEL,
             "corner" => CORNER,
             "full" => FULL,
+            "detail" | "details" => DETAIL,
             _ => return None,
         })
     }
@@ -152,6 +155,7 @@ pub mod slot {
             EXPANDED_PANEL => "expanded_panel",
             CORNER => "corner",
             FULL => "full",
+            DETAIL => "detail",
             _ => "unknown",
         }
     }

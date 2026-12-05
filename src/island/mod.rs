@@ -634,6 +634,11 @@ impl IslandWindow {
     }
 
     /// 插件按 DIP 绘制，需要当前 DPI 比例用于坐标换算。
+    /// 收起态信息栏的段级命中：供点击路由优先判断「点到了插件详情段」。
+    pub fn strip_focus_at(&self, x: f32, y: f32) -> Option<renderer::StripFocus> {
+        self.renderer.strip_focus_at(x, y)
+    }
+
     pub fn dpi_scale(&self) -> f32 {
         (self.dpi / 96.0).max(0.5)
     }

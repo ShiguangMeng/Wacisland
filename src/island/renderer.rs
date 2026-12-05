@@ -1048,6 +1048,8 @@ pub struct IslandRenderer {
 pub enum StripFocus {
     Xiaoyu,
     Clock,
+    /// 信息栏里的插件段：点击后由插件绘制自己的详情页。
+    Plugin(usize),
 }
 
 impl IslandRenderer {
@@ -1850,8 +1852,11 @@ impl IslandRenderer {
         // 点击小雨/时钟段时展示内置卡：这期间按“无媒体详情”处理，
         // 否则媒体 header、播放控件与歌词会叠在内置卡上。
         let media_card = media.has_session && expanded_focus.is_none();
-        // 点时钟段看时钟卡：此时不画小雨头像，避免两层内容叠加。
-        let xiaoyu = if matches!(expanded_focus, Some(StripFocus::Clock)) {
+        // 时钟卡与插件详情页都不画小雨头像，避免两层内容叠加。
+        let xiaoyu = if matches!(
+            expanded_focus,
+            Some(StripFocus::Clock) | Some(StripFocus::Plugin(_))
+        ) {
             None
         } else {
             xiaoyu
@@ -2049,7 +2054,24 @@ impl IslandRenderer {
             )
         });
         // Bind AlbumArt click zone strictly when a media session with AUMID is displayed (never in idle or Toast)
-        self.layout.art_hit = if toast.is_none() && media_card && !media.app_id.trim().is_empty() {
+        // 信息栏里封面只属于媒体段：用 media header 的 art 会把命中区放到整条胶囊左侧，
+        // 点在左侧插件/时钟段上会被误判为点封面。
+        self.layout.art_hit = if let Some(strip) = strip.filter(|s| !s.is_empty()) {
+            strip
+                .segments
+                .iter()
+                .find(|s| s.kind == SegmentKind::Media)
+                .map(|seg| {
+                    let art = 18.0_f32;
+                    Rect {
+                        x: pill.x + seg.rect.x + 6.0,
+                        y: pill.y + (pill.h - art) * 0.5,
+                        w: art,
+                        h: art,
+                    }
+                })
+                .unwrap_or_default()
+        } else if toast.is_none() && media_card && !media.app_id.trim().is_empty() {
             if side_mode {
                 side_header.as_ref().filter(|_| interactions_ready).map_or(Rect::default(), |h| h.art)
             } else {
@@ -2453,6 +2475,25 @@ impl IslandRenderer {
                 }
             }
             if panel_opacity > 0.01 {
+                // 插件详情页：插件在其 detail 槽位整卡自绘，宿主只保留外框与齿轮。
+                if let Some(StripFocus::Plugin(idx)) = expanded_focus {
+                    let area = Rect {
+                        x: pill.x + 12.0,
+                        y: pill.y + 8.0,
+                        w: (pill.w - 24.0).max(40.0),
+                        h: (pill.h - 16.0).max(24.0),
+                    };
+                    if plugin_render::paint(
+                        idx,
+                        plugin_slot::DETAIL,
+                        gpu,
+                        dc,
+                        &plugin_theme,
+                        area,
+                    ) {
+                        plugin_render::note(plugin_slot::DETAIL, idx, area);
+                    }
+                }
                 renderer.draw_expanded_content(
                     dc,
                     cfg,
@@ -2478,8 +2519,8 @@ impl IslandRenderer {
                 }
             }
 
-            // 展开态附加面板。
-            if panel_opacity > 0.01 {
+            // 展开态附加面板（插件详情页已整卡接管，不再叠加）。
+            if panel_opacity > 0.01 && expanded_focus.is_none() {
                 let avail_w = pill.w.max(1.0);
                 let avail_h = (pill.h * 0.55).max(24.0);
                 if let Some((idx, mut rel)) =
@@ -2956,6 +2997,10 @@ impl IslandRenderer {
                     );
                 }
                 SegmentKind::Plugin(idx) => {
+                    // 只有声明了 detail 槽位的插件，点击段才进入插件详情页。
+                    if crate::plugin::declares_slot(idx, plugin_slot::DETAIL) {
+                        self.strip_focus_hits.push((abs, StripFocus::Plugin(idx)));
+                    }
                     if crate::plugin::render::paint(
                         idx,
                         wacisland_plugin_api::slot::IDLE,
@@ -4148,6 +4193,9 @@ impl IslandRenderer {
         let icon_hex = if is_dark { 0xF4F4F5 } else { 0x18181B };
 
         if idle_card {
+            // 插件详情页的内容由插件整卡自绘，这里只保留宿主齿轮按钮。
+            let plugin_detail = matches!(focus, Some(StripFocus::Plugin(_)));
+            if !plugin_detail {
             // --- Expanded Idle Quick Card (adaptive width for Xiaoyu so both lines never truncate) ---
             if let Some(xy) = xiaoyu {
                 let headline = xy
@@ -4230,6 +4278,7 @@ impl IslandRenderer {
                         &self.solid_brush,
                     );
                 }
+            }
             }
             unsafe {
                 // Icon-only circular settings button on right

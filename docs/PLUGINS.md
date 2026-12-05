@@ -52,7 +52,7 @@ DLL 导出的 `wacisland_plugin_manifest`。
   "min_host": "0.5.0",
   "capabilities": ["config.read", "config.write", "island.ui", "settings.ui", "log"],
   "ui": {
-    "slots": ["idle", "corner", "expanded_panel"],
+    "slots": ["idle", "detail"],
     "priority": 10
   },
   "settings": []
@@ -64,6 +64,8 @@ DLL 导出的 `wacisland_plugin_manifest`。
 - `ui.slots` 声明接管的槽位；同槽位多插件按 `priority` 竞争，数值大者胜出。
 - `enabled` 缺省 `true`；用户可在设置页覆盖。
 - `hot_reload` 缺省 `true`，DLL 变更后自动重载。
+- `detail_settings` 与 `settings` 结构相同，但只显示在插件设置页的「详情页」分区，
+  用于声明该插件详情页自己的配置项，不影响岛上收起态。
 
 ## 4. 能力位
 
@@ -97,9 +99,14 @@ DLL 导出的 `wacisland_plugin_manifest`。
 | `EXPANDED_PANEL` | 灵动岛展开 | 矩形水平居中、贴近底部 |
 | `CORNER` | 始终（媒体播放时自动为右侧频谱留 30 DIP） | 右对齐、垂直居中 |
 | `FULL` | 未展开时整块接管 | 插件返回的 `width`/`height` 决定胶囊尺寸，宿主钳制在 72–屏幕宽、28–140 DIP |
+| `DETAIL` | 点击信息栏中该插件的段 | 展开卡内缩进 12 DIP 的整卡矩形；插件决定全部内容，宿主只叠齿轮与边框 |
 
 `FULL` 槽返回 `width`/`height` 为 0 时视为不接管。示例插件已实现 `FULL` 分支，
 把 `manifest.json` 的 `ui.slots` 改为 `["full"]` 重新部署即可体验整块接管。
+
+声明 `detail` 后，点击信息栏里该插件的段会直接展开到插件详情页：该页由 `DETAIL` 槽位整卡绘制，
+与媒体详情、内置的时钟/小雨卡互斥；未声明 `detail` 的插件，点击其段仍进入媒体详情。
+详情页里的按钮通过 `slot_hit` 返回动作 id，宿主照常调用 `action(id)`。
 
 命中测试通过 `slot_hit`：宿主先按槽位矩形裁剪，再传入**相对该矩形的局部坐标**；
 返回值是非零动作 id，宿主随即调用 `action(id)`。

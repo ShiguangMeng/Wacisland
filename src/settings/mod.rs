@@ -615,6 +615,8 @@ pub enum ControlId {
     BtnResetDefaults,
     PluginEnabled(usize),
     PluginSetting(usize, usize),
+    /// 插件详情页的专属配置项（索引 detail_settings）。
+    PluginDetailSetting(usize, usize),
     StripEnabled,
     StripMediaSpectrum,
     StripItem(usize),
@@ -1169,11 +1171,12 @@ impl SettingsWindow {
         true
     }
 
-    fn apply_plugin_setting(&mut self, pi: usize, si: usize) -> bool {
+    fn apply_plugin_setting(&mut self, pi: usize, si: usize, detail: bool) -> bool {
         use crate::plugin::manifest::SettingSpec;
         let infos = crate::plugin::infos();
         let Some(info) = infos.get(pi) else { return false };
-        let Some(spec) = info.settings.get(si) else { return false };
+        let specs = if detail { &info.detail_settings } else { &info.settings };
+        let Some(spec) = specs.get(si) else { return false };
         match spec {
             SettingSpec::Toggle { .. } => {
                 let next = !crate::plugin::settings::as_bool(&info.id, spec);
@@ -1181,7 +1184,11 @@ impl SettingsWindow {
                 true
             }
             SettingSpec::Slider { .. } => {
-                self.dragging_slider = Some(ControlId::PluginSetting(pi, si));
+                self.dragging_slider = Some(if detail {
+                    ControlId::PluginDetailSetting(pi, si)
+                } else {
+                    ControlId::PluginSetting(pi, si)
+                });
                 false
             }
             SettingSpec::Dropdown { options, .. } => {
@@ -1212,24 +1219,22 @@ impl SettingsWindow {
         }
     }
 
-    fn drag_plugin_slider(&mut self, pi: usize, si: usize, ratio: f32) -> bool {
+    fn drag_plugin_slider(&mut self, pi: usize, si: usize, detail: bool, ratio: f32) -> bool {
         use crate::plugin::manifest::SettingSpec;
         let infos = crate::plugin::infos();
         let Some(info) = infos.get(pi) else { return false };
-        let Some(SettingSpec::Slider { min, max, step, .. }) = info.settings.get(si) else {
+        let specs = if detail { &info.detail_settings } else { &info.settings };
+        let Some(SettingSpec::Slider { min, max, step, .. }) = specs.get(si) else {
             return false;
         };
         let target = min + (ratio as f64) * (max - min);
         let value = crate::plugin::settings::snap(target, *min, *max, *step);
-        let current = crate::plugin::settings::as_f64(&info.id, info.settings.get(si).unwrap());
+        let Some(spec) = specs.get(si) else { return false };
+        let current = crate::plugin::settings::as_f64(&info.id, spec);
         if (value - current).abs() < f64::EPSILON {
             return false;
         }
-        crate::plugin::settings::update(
-            &info.id,
-            info.settings.get(si).unwrap(),
-            serde_json::json!(value),
-        );
+        crate::plugin::settings::update(&info.id, spec, serde_json::json!(value));
         true
     }
 
@@ -1253,12 +1258,22 @@ impl SettingsWindow {
             self.last_activity_at = Instant::now();
             if let Some(r) = self.slider_rect(sid) {
                 let ratio = clamp01((lx - r.x) / r.w.max(1.0));
-                if let ControlId::PluginSetting(pi, si) = sid {
-                    if self.drag_plugin_slider(pi, si, ratio) {
-                        return (SettingsAction::ConfigChanged, true);
+                match sid {
+                    ControlId::PluginSetting(pi, si) => {
+                        if self.drag_plugin_slider(pi, si, false, ratio) {
+                            return (SettingsAction::ConfigChanged, true);
+                        }
                     }
-                } else if apply_slider_ratio(sid, ratio, cfg) {
-                    return (SettingsAction::ConfigChanged, true);
+                    ControlId::PluginDetailSetting(pi, si) => {
+                        if self.drag_plugin_slider(pi, si, true, ratio) {
+                            return (SettingsAction::ConfigChanged, true);
+                        }
+                    }
+                    _ => {
+                        if apply_slider_ratio(sid, ratio, cfg) {
+                            return (SettingsAction::ConfigChanged, true);
+                        }
+                    }
                 }
             }
             return (SettingsAction::None, false);
@@ -1399,7 +1414,13 @@ impl SettingsWindow {
                 SettingsAction::None
             }
             ControlId::PluginSetting(pi, si) => {
-                if self.apply_plugin_setting(pi, si) {
+                if self.apply_plugin_setting(pi, si, false) {
+                    return SettingsAction::ConfigChanged;
+                }
+                SettingsAction::None
+            }
+            ControlId::PluginDetailSetting(pi, si) => {
+                if self.apply_plugin_setting(pi, si, true) {
                     return SettingsAction::ConfigChanged;
                 }
                 SettingsAction::None
@@ -3780,7 +3801,13 @@ impl SettingsWindow {
         let view_top = 62.0;
         let view_h = SETTINGS_H_DIP - 8.0 - view_top;
         let setting_rows = info.settings.len() as f32;
-        let content_total_h = row_h + 12.0 + row_h * setting_rows.max(1.0);
+        let detail_rows = info.detail_settings.len() as f32;
+        let detail_h = if detail_rows > 0.0 {
+            62.0 + row_h * detail_rows
+        } else {
+            0.0
+        };
+        let content_total_h = row_h + 12.0 + row_h * setting_rows.max(1.0) + detail_h;
         self.max_scroll_y = (content_total_h - view_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
 
@@ -3876,7 +3903,45 @@ impl SettingsWindow {
                 if si > 0 {
                     self.draw_divider(card2.x + 12.0, row.y, card2.w - 24.0, theme);
                 }
-                self.draw_plugin_setting_row(pi, si, &info, spec, row, row_h, theme, view_top);
+                self.draw_plugin_setting_row(pi, si, &info, spec, row, row_h, theme, view_top, false);
+            }
+        }
+
+        // 详情页配置：由插件在清单里自行声明，集中放在普通设置之后。
+        if !info.detail_settings.is_empty() {
+            let title_y = list_top + row_h * setting_rows.max(1.0) + 12.0;
+            draw_text_s(
+                &self.dc,
+                "详情页",
+                &self.fmt_row_title,
+                Rect { x: cx + 4.0, y: title_y, w: cw - 8.0, h: 18.0 },
+                theme.text_secondary,
+            );
+            draw_text_s(
+                &self.dc,
+                "以下项目只影响该插件在岛上展开的详情页",
+                &self.fmt_row_sub,
+                Rect { x: cx + 4.0, y: title_y + 18.0, w: cw - 8.0, h: 16.0 },
+                theme.text_muted,
+            );
+            let card3 = Rect {
+                x: cx,
+                y: title_y + 38.0,
+                w: cw,
+                h: row_h * detail_rows,
+            };
+            draw_card(&self.dc, card3, theme);
+            for (si, spec) in info.detail_settings.iter().enumerate() {
+                let row = Rect {
+                    x: card3.x,
+                    y: card3.y + row_h * si as f32,
+                    w: card3.w,
+                    h: row_h,
+                };
+                if si > 0 {
+                    self.draw_divider(card3.x + 12.0, row.y, card3.w - 24.0, theme);
+                }
+                self.draw_plugin_setting_row(pi, si, &info, spec, row, row_h, theme, view_top, true);
             }
         }
 
@@ -3896,9 +3961,14 @@ impl SettingsWindow {
         row_h: f32,
         theme: &Theme,
         clip_top: f32,
+        detail: bool,
     ) {
         use crate::plugin::manifest::SettingSpec;
-        let id = ControlId::PluginSetting(pi, si);
+        let id = if detail {
+            ControlId::PluginDetailSetting(pi, si)
+        } else {
+            ControlId::PluginSetting(pi, si)
+        };
         let hovered = self.hovered == Some(id);
         let visible = row.y + row.h > clip_top && row.y < SETTINGS_H_DIP;
 
