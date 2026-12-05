@@ -50,7 +50,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::audio::AudioSpectrum;
-use crate::config::{AppConfig, GlassMaterial};
+use crate::config::{AppConfig, ExpandTrigger, GlassMaterial};
 use crate::desktop::{TopmostEventGuard, WM_APP_ZORDER_SYNC};
 use crate::gfx::backdrop::CompositionHost;
 use crate::gfx::GpuContext;
@@ -900,12 +900,40 @@ unsafe extern "system" fn island_wndproc(
                 let scale = app.island.dpi_scale();
                 let lx = loword_i32(lparam) as f32 / scale;
                 let ly = hiword_i32(lparam) as f32 / scale;
-                // 点在信息栏插件段上时优先打开它的详情页，而不是触发段内动作。
+                // 悬停展开插件详情后，收起态的 IDLE 命中区已不存在。点在插件详情卡的空白处时
+                // 回退调用插件的 IDLE 动作，保证「多组件上岛前」的段内点击依然可用。
+                if let Some(crate::island::renderer::StripFocus::Plugin(idx)) =
+                    app.island.expanded_focus()
+                {
+                    if app.island.hit_target_at(lx, ly)
+                        == crate::island::renderer::HitTarget::PillBody
+                    {
+                        let detail_action = plugins::render::hit(lx, ly).map(|(_, _, a)| a);
+                        let action = detail_action
+                            .filter(|a| *a != 0)
+                            .unwrap_or_else(|| {
+                                plugins::hit_slot(
+                                    idx,
+                                    wacisland_plugin_api::slot::IDLE,
+                                    0.0,
+                                    0.0,
+                                )
+                            });
+                        if action != 0 {
+                            plugins::run_action(idx, action);
+                            app.handle_plugin_actions();
+                            handled = true;
+                            return;
+                        }
+                    }
+                }
+                // 点击触发模式下，点插件段打开它的详情页；悬停触发模式下详情卡已由悬停打开，
+                // 点击仍保留插件在收起态的原有动作，避免多组件上岛后动作再也点不到。
                 let on_plugin_segment = matches!(
                     app.island.strip_focus_at(lx, ly),
                     Some(crate::island::renderer::StripFocus::Plugin(_))
                 );
-                if !on_plugin_segment {
+                if !on_plugin_segment || app.cfg.expand_trigger == ExpandTrigger::Hover {
                     if let Some((_, idx, action)) = plugins::render::hit(lx, ly) {
                         plugins::run_action(idx, action);
                         app.handle_plugin_actions();

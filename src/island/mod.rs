@@ -637,6 +637,16 @@ impl IslandWindow {
         self.renderer.strip_focus_at(x, y)
     }
 
+    /// 当前展开的详情卡属于哪个段（插件详情页里要把点击回退给插件原有动作）。
+    pub fn expanded_focus(&self) -> Option<renderer::StripFocus> {
+        self.expanded_focus
+    }
+
+    /// 当前点的宿主控件；插件动作回退只在空白卡面上做，避开齿轮等按钮。
+    pub fn hit_target_at(&self, x: f32, y: f32) -> renderer::HitTarget {
+        self.renderer.hit_test(x, y)
+    }
+
     pub fn dpi_scale(&self) -> f32 {
         (self.dpi / 96.0).max(0.5)
     }
@@ -1614,6 +1624,7 @@ impl IslandWindow {
         cfg: &AppConfig,
         media: &MediaSnapshot,
         spectrum_levels: [f32; SPECTRUM_BANDS],
+        lyric_track: Option<&LyricTrack>,
         mon_w_dip: f32,
     ) -> Option<(f32, f32)> {
         if !self.expanded || cfg.island_position.is_side() {
@@ -1625,7 +1636,7 @@ impl IslandWindow {
                 let theme = crate::plugin::host::theme_for(cfg.is_dark_effective(), self.dpi / 96.0);
                 let pctx = CallCtx {
                     media,
-                    lyric: None,
+                    lyric: lyric_track,
                     lyric_offset: cfg.lyrics_offset_secs,
                     spectrum: spectrum_levels,
                     theme,
@@ -2146,6 +2157,7 @@ impl IslandWindow {
             cfg,
             media,
             spectrum_levels,
+            lyric_track,
             mon_w_dip,
         ) {
             expanded_width = auto_w;

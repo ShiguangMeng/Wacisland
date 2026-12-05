@@ -2054,7 +2054,9 @@ impl IslandRenderer {
             MediaHeader::new(
                 slide_pill,
                 compact_width,
-                cfg.expanded_width,
+                // 展开宽度现在会按内容自适应，标题排版必须按实际目标宽度计算，
+                // 不能再用配置里的固定 expanded_width，否则长标题会溢出。
+                idle_expanded_width,
                 cfg.show_visualizer,
                 !metadata.is_empty(),
             )
@@ -2070,7 +2072,11 @@ impl IslandRenderer {
         // Bind AlbumArt click zone strictly when a media session with AUMID is displayed (never in idle or Toast)
         // 信息栏里封面只属于媒体段：用 media header 的 art 会把命中区放到整条胶囊左侧，
         // 点在左侧插件/时钟段上会被误判为点封面。
-        self.layout.art_hit = if let Some(strip) = strip.filter(|s| !s.is_empty()) {
+        self.layout.art_hit = if let Some(strip) = strip
+            .filter(|s| !s.is_empty())
+            // 收起态才按媒体段取封面；展开态封面已由 MediaHeader 画在展开卡左侧。
+            .filter(|_| panel_opacity <= 0.01)
+        {
             strip
                 .segments
                 .iter()
