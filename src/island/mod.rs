@@ -1181,8 +1181,8 @@ impl IslandWindow {
                 just_entered = true;
             }
             if cfg.expand_trigger == ExpandTrigger::Hover && !self.expanded {
-                // 仅当指针停在媒体内容（封面、歌名、歌词）上才计时展开；
-                // 划过时钟或插件段不应弹出媒体详情。
+                // 只有信息栏里可展开的段（媒体或已声明 detail 的插件段等）才计时；
+                // 展开哪一段由下面的 strip_focus_at 落点决定。
                 if self.renderer.expand_hover_at(lx, ly) {
                     if self.hover_enter_at.is_none() {
                         let pill_growing_into_cursor = just_entered
@@ -1198,6 +1198,13 @@ impl IslandWindow {
                     }
                     if let Some(t0) = self.hover_enter_at {
                         if t0.elapsed().as_millis() >= cfg.expand_delay_ms as u128 {
+                            if !self.expanded {
+                                // 悬停在哪一段就展开哪一段的详情卡；媒体段（None）仍进媒体详情。
+                                self.expanded_focus = self.renderer.strip_focus_at(lx, ly);
+                                self.expand_min_width = self.expanded_focus.map(|_| {
+                                    self.width_spring.target.max(self.width_spring.value)
+                                });
+                            }
                             self.set_expanded(true);
                         }
                     }
@@ -2187,8 +2194,9 @@ impl IslandWindow {
             (self.canvas_w_dip, self.canvas_h_dip)
         };
         let mut pill = place_pill(cfg, canvas, w, h);
-        if strip_active && !side_mode {
+        if strip_active && !side_mode && !self.expanded {
             // 歌词句长变化时宽度随之变化；锚定左端让胶囊只向右伸缩。
+            // 展开态必须回到居中，否则窄的详情卡会整体贴在信息栏左端、看起来向右偏移。
             let anchor = *self.strip_anchor_x.get_or_insert(pill.x);
             if anchor >= 2.0 && anchor + w <= canvas.0 - 2.0 {
                 pill.x = anchor;

@@ -1709,10 +1709,12 @@ impl IslandRenderer {
     /// 该点是否落在收起态里可展开的内容上（媒体封面、歌名、歌词）。
     /// 信息栏未生效时回退为整条胶囊。
     pub fn expand_hover_at(&self, x: f32, y: f32) -> bool {
-        if self.expand_hits.is_empty() {
+        if self.expand_hits.is_empty() && self.strip_focus_hits.is_empty() {
             return self.layout.contains(x, y, 0.0);
         }
+        // 媒体段与「有自己的详情卡」的段都能悬停展开。
         self.expand_hits.iter().any(|r| r.contains(x, y))
+            || self.strip_focus_hits.iter().any(|(r, _)| r.contains(x, y))
     }
 
     /// 该点落在信息栏的哪个内置段上（仅小雨、时钟；媒体段走展开逻辑）。
