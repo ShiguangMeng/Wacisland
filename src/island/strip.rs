@@ -25,6 +25,8 @@ pub enum SegmentKind {
 
 #[derive(Debug, Clone)]
 pub struct Segment {
+    /// 段来源 id，便于排障。
+    #[allow(dead_code)]
     pub id: String,
     pub kind: SegmentKind,
     pub rect: Rect,
@@ -122,11 +124,5 @@ pub fn layout_vertical(items: Vec<Measured>, spacing: f32) -> Strip {
 impl Strip {
     pub fn is_empty(&self) -> bool {
         self.segments.is_empty()
-    }
-
-    pub fn hit(&self, x: f32, y: f32) -> Option<&Segment> {
-        self.segments
-            .iter()
-            .find(|s| x >= s.rect.x && x <= s.rect.x + s.rect.w && y >= s.rect.y && y <= s.rect.y + s.rect.h)
     }
 }

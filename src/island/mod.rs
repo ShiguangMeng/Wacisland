@@ -1347,13 +1347,6 @@ impl IslandWindow {
             return None;
         }
         let vertical = cfg.island_position.is_side();
-        let lyric_text = match (&self.lyric_current, cfg.lyrics_enabled) {
-            (LyricSlotOwned::Text(text), true) if media.has_session && !text.trim().is_empty() => {
-                Some(text.clone())
-            }
-            _ => None,
-        };
-
         let infos = crate::plugin::infos();
         let mut known = vec![
             strip_ids::MEDIA.to_string(),
@@ -1401,15 +1394,13 @@ impl IslandWindow {
                     let rev = media.track_revision;
                     let cached = self.strip_media_lane;
                     let lane = if self.strip_media_track != rev || cached <= 0.0 {
+                        // 歌词 lane 固定：宽度不随句子变化，左对齐后左端永不漂移；
+                        // 长句在 lane 内省略，短句只在右侧留白。
                         let title_w = self
                             .renderer
                             .measure_compact_title_width(gpu, &title)
-                            .min(220.0);
-                        let lyric_w = lyric_text
-                            .as_deref()
-                            .map(|t| self.renderer.measure_compact_lyric_width(gpu, t).min(260.0))
-                            .unwrap_or(0.0);
-                        let lane = title_w.max(lyric_w).max(150.0);
+                            .min(300.0);
+                        let lane = title_w.max(210.0);
                         self.strip_media_track = rev;
                         self.strip_media_lane = lane;
                         lane

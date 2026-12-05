@@ -978,6 +978,7 @@ pub struct IslandRenderer {
     fmt_compact_title: IDWriteTextFormat,
     fmt_compact_lyric: IDWriteTextFormat,
     fmt_compact_lyric_leading: IDWriteTextFormat,
+    fmt_strip_lyric: IDWriteTextFormat,
     fmt_idle_time: IDWriteTextFormat,
     fmt_idle_sub: IDWriteTextFormat,
     fmt_exp_title: IDWriteTextFormat,
@@ -1071,6 +1072,15 @@ impl IslandRenderer {
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
+        )?;
+        // 信息栏专用：左对齐 + 省略号，长句在固定 lane 内截断而不硬切。
+        let fmt_strip_lyric = gpu.create_text_format(
+            font,
+            11.5,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            true,
         )?;
         let fmt_idle_time = gpu.create_text_format(
             font,
@@ -1167,6 +1177,7 @@ impl IslandRenderer {
             fmt_compact_title,
             fmt_compact_lyric,
             fmt_compact_lyric_leading,
+            fmt_strip_lyric,
             fmt_idle_time,
             fmt_idle_sub,
             fmt_exp_title,
@@ -2314,8 +2325,6 @@ impl IslandRenderer {
                     lyrics,
                     kin_out,
                     kin_in,
-                    prepared_lyric_out.as_ref(),
-                    prepared_lyric_in.as_ref(),
                 );
                 return;
             }
@@ -2368,6 +2377,7 @@ impl IslandRenderer {
                         clip,
                         tone,
                         lyric_alpha,
+                        None,
                     );
                 }
             } else if let Some(ref header) = header {
@@ -2381,6 +2391,7 @@ impl IslandRenderer {
                     metadata,
                     cover_transition,
                     cfg.show_visualizer,
+                    None,
                     lyrics,
                     kin_out,
                     kin_in,
@@ -2794,8 +2805,6 @@ impl IslandRenderer {
         lyrics: LyricRenderState<'_>,
         kin_out: LyricLayerKinematics,
         kin_in: LyricLayerKinematics,
-        blurred_out: Option<&(ID2D1Bitmap1, f32, f32)>,
-        blurred_in: Option<&(ID2D1Bitmap1, f32, f32)>,
     ) {
         let is_dark = cfg.is_dark_effective();
         let tone = if is_dark { 0.97 } else { 0.09 };
@@ -2826,8 +2835,20 @@ impl IslandRenderer {
                         continue;
                     }
                     // 复用原生紧凑布局：封面 · 歌词/歌名 · 频谱，歌词切换动画一并保留。
-                    let header =
-                        MediaHeader::new(abs, abs.w, abs.w, show_viz, false);
+                    let header = MediaHeader::new(abs, abs.w, abs.w, show_viz, false);
+                    let current_w = match lyrics.current {
+                        LyricContent::Text(text) => {
+                            self.measure_compact_lyric_width(gpu, text)
+                        }
+                        _ => 0.0,
+                    };
+                    let outgoing_w = match lyrics.outgoing {
+                        LyricContent::Text(text) => {
+                            self.measure_compact_lyric_width(gpu, text)
+                        }
+                        _ => 0.0,
+                    };
+                    let lyric_align = (current_w > 0.5).then_some((current_w, outgoing_w));
                     self.draw_media_header(
                         dc,
                         cfg,
@@ -2838,11 +2859,12 @@ impl IslandRenderer {
                         "",
                         cover_transition,
                         show_viz,
+                        lyric_align,
                         lyrics,
                         kin_out,
                         kin_in,
-                        blurred_out,
-                        blurred_in,
+                        None,
+                        None,
                     );
                 }
                 SegmentKind::Clock => {
@@ -3029,6 +3051,7 @@ impl IslandRenderer {
                 center_y,
                 countdown_remaining,
                 karaoke_scan,
+                None,
             );
             dc.EndDraw(None, None).is_ok()
         }
@@ -3045,6 +3068,7 @@ impl IslandRenderer {
         center_y: f32,
         countdown_remaining: f32,
         karaoke_scan: Option<(usize, usize, f32)>,
+        left_align: Option<(f32, f32)>,
     ) {
         if alpha <= 0.005 {
             return;
@@ -3059,15 +3083,33 @@ impl IslandRenderer {
                 } else {
                     3000.0
                 };
-                let rect = D2D_RECT_F {
-                    left: center_x - half_width,
-                    top: text_cy - 8.5,
-                    right: center_x + half_width,
-                    bottom: text_cy + 8.5,
+                // 左对齐模式：给定左右边界 + 带省略号格式，长句不会硬切。
+                let (rect, fmt) = match left_align {
+                    Some((left, right)) => (
+                        D2D_RECT_F {
+                            left,
+                            top: text_cy - 8.5,
+                            right,
+                            bottom: text_cy + 8.5,
+                        },
+                        &self.fmt_strip_lyric,
+                    ),
+                    None => (
+                        D2D_RECT_F {
+                            left: center_x - half_width,
+                            top: text_cy - 8.5,
+                            right: center_x + half_width,
+                            bottom: text_cy + 8.5,
+                        },
+                        &self.fmt_compact_lyric,
+                    ),
                 };
                 if let Some((u16_s, u16_e, frac)) = karaoke_scan {
                     if self.wave_in_cache.text == text && self.wave_in_cache.total_width > 0.5 {
-                        let line_left = center_x - self.wave_in_cache.total_width * 0.5;
+                        let line_left = match left_align {
+                            Some((left, _)) => left,
+                            None => center_x - self.wave_in_cache.total_width * 0.5,
+                        };
                         let scan_dx = self.wave_in_cache.x_for_utf16_scan(u16_s, u16_e, frac);
                         // Pass 1: dimmed unsung base
                         unsafe {
@@ -3075,9 +3117,9 @@ impl IslandRenderer {
                                 .SetColor(&rgba(tone, tone, tone, alpha * 0.42));
                         }
                         if cached {
-                            draw_text_utf16_no_snap(dc, &self.cached_lyric_utf16, &self.fmt_compact_lyric, rect, &self.solid_brush);
+                            draw_text_utf16_no_snap(dc, &self.cached_lyric_utf16, fmt, rect, &self.solid_brush);
                         } else {
-                            draw_text_no_snap(dc, text, &self.fmt_compact_lyric, rect, &self.solid_brush);
+                            draw_text_no_snap(dc, text, fmt, rect, &self.solid_brush);
                         }
                         // Pass 2: crisp bright Karaoke highlight clipped strictly to [line_left .. scan_x]
                         if scan_dx > 0.25 {
@@ -3092,9 +3134,9 @@ impl IslandRenderer {
                                 self.solid_brush.SetColor(&rgba(tone, tone, tone, alpha));
                             }
                             if cached {
-                                draw_text_utf16_no_snap(dc, &self.cached_lyric_utf16, &self.fmt_compact_lyric, rect, &self.solid_brush);
+                                draw_text_utf16_no_snap(dc, &self.cached_lyric_utf16, fmt, rect, &self.solid_brush);
                             } else {
-                                draw_text_no_snap(dc, text, &self.fmt_compact_lyric, rect, &self.solid_brush);
+                                draw_text_no_snap(dc, text, fmt, rect, &self.solid_brush);
                             }
                             unsafe {
                                 dc.PopAxisAlignedClip();
@@ -3115,7 +3157,7 @@ impl IslandRenderer {
                         &self.solid_brush,
                     );
                 } else {
-                    draw_text_no_snap(dc, text, &self.fmt_compact_lyric, rect, &self.solid_brush);
+                    draw_text_no_snap(dc, text, fmt, rect, &self.solid_brush);
                 }
             }
             LyricContent::Countdown => {
@@ -3467,6 +3509,7 @@ impl IslandRenderer {
         metadata: &str,
         cover_transition: f32,
         show_visualizer: bool,
+        lyric_left_align: Option<(f32, f32)>,
         lyrics: LyricRenderState<'_>,
         kin_out: LyricLayerKinematics,
         kin_in: LyricLayerKinematics,
@@ -3545,6 +3588,7 @@ impl IslandRenderer {
                     clip_rect,
                     tone,
                     compact_lyric_alpha,
+                    lyric_left_align,
                 );
             }
         }
@@ -3772,11 +3816,22 @@ impl IslandRenderer {
         clip_rect: D2D_RECT_F,
         tone: f32,
         alpha: f32,
+        lyric_left_align: Option<(f32, f32)>,
     ) {
         let lane_left = lane.x;
         let lane_center_x = lane.x + lane.w * 0.5;
-        let incoming_x = lane_center_x + lyrics.horizontal_offset;
         let lane_center_y = lane.y + lane.h * 0.5;
+        // 左对齐时按文本实际宽度从 lane 左端起排，句子变长只向右延伸。
+        let (outgoing_x, incoming_x) = match lyric_left_align {
+            Some((current_w, outgoing_w)) => {
+                (lane_left + outgoing_w * 0.5, lane_left + current_w * 0.5)
+            }
+            None => {
+                let x = lane_center_x + lyrics.horizontal_offset;
+                (x, x)
+            }
+        };
+        let left_align_rect = lyric_left_align.map(|_| (lane_left, lane_left + lane.w));
         unsafe {
             dc.PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
@@ -3813,7 +3868,7 @@ impl IslandRenderer {
                     lyrics.elapsed_secs,
                     tone,
                     0.97 * alpha,
-                    lane_center_x,
+                    outgoing_x,
                     lane_center_y,
                     lyrics.countdown_remaining,
                     pass,
@@ -3872,10 +3927,11 @@ impl IslandRenderer {
                         lyrics.outgoing,
                         tone,
                         0.97 * alpha * kin_out.alpha,
-                        lane_center_x,
+                        outgoing_x,
                         lane_center_y + kin_out.dy,
                         lyrics.countdown_remaining,
                         None,
+                        left_align_rect,
                     );
                 }
             }
@@ -3901,6 +3957,7 @@ impl IslandRenderer {
                         lane_center_y + kin_in.dy,
                         lyrics.countdown_remaining,
                         lyrics.karaoke_scan,
+                        left_align_rect,
                     );
                 }
             }
@@ -3914,6 +3971,7 @@ impl IslandRenderer {
                 lane_center_y,
                 lyrics.countdown_remaining,
                 lyrics.karaoke_scan,
+                left_align_rect,
             );
         }
 

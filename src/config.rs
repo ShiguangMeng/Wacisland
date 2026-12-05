@@ -201,11 +201,6 @@ pub mod strip_ids {
 }
 
 impl CompactStrip {
-    /// 默认顺序：媒体与歌词、时钟。
-    pub fn default_order() -> Vec<String> {
-        vec![strip_ids::MEDIA.to_string(), strip_ids::CLOCK.to_string()]
-    }
-
     /// 禁用判断以合并单元为准：关掉媒体单元会同时隐藏歌词子段。
     pub fn is_disabled(&self, id: &str) -> bool {
         let unit = strip_ids::unit_id(id);

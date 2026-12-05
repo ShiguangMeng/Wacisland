@@ -84,7 +84,7 @@ fn utf16(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-/// 文本格式缓存：key = (字号×10, 字重, 对齐)。
+// 文本格式缓存：key = (字号×10, 字重, 对齐)。
 thread_local! {
     static FORMATS: RefCell<HashMap<(u32, u32, u32), IDWriteTextFormat>> = RefCell::new(HashMap::new());
 }
@@ -459,7 +459,7 @@ pub fn api() -> DrawApi {
 
 /// 把插件提交的图片字节解码成 GPU 位图。每次渲染前调用一次。
 pub fn decode_images(
-    gpu: &GpuContext,
+    _gpu: &GpuContext,
     dc: &ID2D1DeviceContext5,
     pending: Vec<(u32, crate::plugin::host::PendingImage)>,
     store: &mut HashMap<u32, ID2D1Bitmap1>,

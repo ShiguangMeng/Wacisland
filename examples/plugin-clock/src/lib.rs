@@ -183,11 +183,12 @@ unsafe extern "C" fn plugin_slot_layout(
                 if avail_w < 60.0 {
                     return 0;
                 }
-                // 宽度按实际字数估算：数字近似等宽，留出活动点与两侧内边距。
+                // 宽度按字数估算：活动点占 14 DIP，右侧留 4 DIP。
                 let size = FONT_TENTHS.load(Ordering::Relaxed) as f32 / 10.0;
                 let chars = clock_text().chars().count() as f32;
-                let preferred = chars * size * 0.60 + 9.0 + 12.0;
-                (preferred.ceil().min(avail_w), 28.0_f32.min(avail_h))
+                let text_w = chars * size * 0.58;
+                let width = (14.0 + text_w + 4.0).ceil().min(avail_w);
+                (width, 28.0_f32.min(avail_h))
             }
             // 有媒体时让出角落空间，避免与频谱、标题竞争。
             slot::CORNER => {
@@ -240,23 +241,22 @@ unsafe extern "C" fn plugin_slot_paint(
                 }
                 let size = FONT_TENTHS.load(Ordering::Relaxed) as f32 / 10.0;
                 let label = clock_text();
-                let text_w = (draw.text)(
+                // 左对齐：活动点固定在左侧，文字紧随其后，右侧只留最小内边距。
+                (draw.text)(
                     draw.ctx,
                     BorrowedStr::new(&label),
-                    x,
+                    x + 14.0,
                     y,
-                    w,
+                    (w - 18.0).max(8.0),
                     h,
                     size,
                     text::WEIGHT_SEMIBOLD,
                     theme.text_primary,
-                    text::ALIGN_CENTER,
+                    text::ALIGN_LEFT,
                 );
-                // 强调色小圆点：表示插件处于活动状态。
-                let dot_x = x + (w - text_w) * 0.5 - 8.0;
                 (draw.fill_circle)(
                     draw.ctx,
-                    dot_x,
+                    x + 7.0,
                     y + h * 0.5,
                     2.0,
                     color::with_alpha(theme.accent, 0.9),
