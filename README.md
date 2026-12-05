@@ -2,7 +2,7 @@
 
 <br />
 
-<img src="https://github.com/GEORGEWWWU/Wacisland/blob/main/assets/wacisland.svg" width="96" height="96" alt="Wacisland 图标" />
+<img src="https://raw.githubusercontent.com/ShiguangMeng/Wacisland/main/assets/wacisland.svg" width="96" height="96" alt="Wacisland 图标" />
 
 # Wacisland
 
@@ -11,17 +11,17 @@
 把正在播放的音乐放在屏幕顶部。亚克力磨砂、实时频谱和展开播控，由 Rust 与 Windows 原生图形管线驱动。
 
 <p>
-  <a href="https://github.com/GEORGEWWWU/Wacisland/releases/latest"><img src="https://img.shields.io/github/v/release/GEORGEWWWU/Wacisland?style=flat-square&amp;logo=github&amp;color=18181B" alt="最新发行版" /></a>
+  <a href="https://github.com/ShiguangMeng/Wacisland/releases/latest"><img src="https://img.shields.io/github/v/release/ShiguangMeng/Wacisland?style=flat-square&amp;logo=github&amp;color=18181B" alt="最新发行版" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D4?style=flat-square&amp;logo=windows" alt="Windows 10 / 11 x64" />
   <img src="https://img.shields.io/badge/built%20with-Pure%20Rust-DEA584?style=flat-square&amp;logo=rust&amp;logoColor=white" alt="Pure Rust" />
   <img src="https://img.shields.io/badge/render-D3D11%20%2B%20D2D1.3-10B981?style=flat-square" alt="Direct3D 11 + Direct2D 1.3" />
-  <img src="https://img.shields.io/badge/v0.6.0-1.09%20MiB-6366F1?style=flat-square" alt="v0.6.0 便携版 1.09 MiB" />
-  <a href="#benchmarks"><img src="https://img.shields.io/badge/v0.1.0%20RAM-6.57%20MiB-0EA5E9?style=flat-square" alt="v0.1.0 实测私有工作集中位数 6.57 MiB" /></a>
+  <img src="https://img.shields.io/badge/v0.6.0-1.11%20MiB-6366F1?style=flat-square" alt="fork v0.6.0 便携版 1.11 MiB" />
+  <a href="#benchmarks"><img src="https://img.shields.io/badge/上游历史实测-6.57%20MiB-0EA5E9?style=flat-square" alt="上游 v0.1.0 历史实测私有工作集中位数 6.57 MiB" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-52525B?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
-  <a href="https://github.com/GEORGEWWWU/Wacisland/releases/latest/download/Wacisland-Windows-amd64.exe"><img src="https://img.shields.io/badge/下载-Windows%20x64-0078D4?style=for-the-badge&amp;logo=windows&amp;logoColor=white" alt="下载 Windows x64 便携版" /></a>
+  <a href="https://github.com/ShiguangMeng/Wacisland/releases/latest/download/Wacisland-Windows-amd64.exe"><img src="https://img.shields.io/badge/下载-Windows%20x64-0078D4?style=for-the-badge&amp;logo=windows&amp;logoColor=white" alt="下载 fork Windows x64 便携版" /></a>
 </p>
 
 <p>
@@ -175,7 +175,7 @@ v1 不开放网络能力，`http` 为保留位。
 
 ## 📊 实机性能
 
-**v0.1.0 发布版实测**　亚克力媒体常态、网易云音乐播放中、设置窗口关闭、性能模式关闭。Windows 11 25H2 与 AMD Radeon RX 5700 XT 上，约 12 秒采样的平均 CPU 占用为 **2.90%**，私有工作集中位数为 **6.57 MiB**。
+**上游 v0.1.0 历史实测（本 fork 未重新采样）**　亚克力媒体常态、网易云音乐播放中、设置窗口关闭、性能模式关闭。Windows 11 25H2 与 AMD Radeon RX 5700 XT 上，约 12 秒采样的平均 CPU 占用为 **2.90%**，私有工作集中位数为 **6.57 MiB**。这些数据来自上游历史版本，不代表 fork 当前 v0.6.0 的表现。
 
 <details>
 <summary>展开早期高刷基准</summary>
@@ -198,11 +198,23 @@ v1 不开放网络能力，`http` 为保留位。
 
 ## 🚀 快速开始
 
-1. 从 [Releases](https://github.com/GEORGEWWWU/Wacisland/releases/latest) 下载 `Wacisland-Windows-amd64.exe`。
+1. 从 [fork Releases](https://github.com/ShiguangMeng/Wacisland/releases/latest) 下载 `Wacisland-Windows-amd64.exe`。
 2. 在 Windows 10（1903 或更新版本）或 Windows 11 的 x64 设备上双击运行。程序为单文件便携版。
 3. 播放音乐后，可在屏幕顶部查看媒体胶囊。
 
 使用 `--settings` 参数可直接打开设置。配置和日志分别保存在程序同目录的 `wacisland.json` 和 `logs/wacisland.log`。
+
+### 当前 fork 构建信息
+
+| 项目 | 值 |
+| --- | --- |
+| 仓库 | `ShiguangMeng/Wacisland`（fork） |
+| 上游 | `GEORGEWWWU/Wacisland` |
+| 最新版本 | `v0.6.0` · 插件系统版本 |
+| 提交 | `d27aa8b8c9f8f0ddb9f7db912ff832c56af0af79` |
+| 便携版体积 | `1164800` 字节（1.11 MiB） |
+| 便携版 SHA-256 | `45f4244063bf3df343ce701c92dc39f9db38682d2268727282cc1d421cc262a9` |
+| Release | [v0.6.0](https://github.com/ShiguangMeng/Wacisland/releases/tag/v0.6.0) |
 
 启动时默认自动检查更新。在「通用设置」中可以关闭自动检查或手动检查更新。「跳过」仅关闭本次提示，「忽略此版本」会跳过该版本的启动提示，手动检查仍可安装。下载使用 Windows 系统代理。下载期间可以取消，安装后应用会自动重启，启动验证失败时会尝试恢复旧版。便携配置沿用原目录中的 `wacisland.json`。
 
@@ -226,7 +238,7 @@ v1 不开放网络能力，`http` 为保留位。
 使用 Rust MSVC 工具链（`x86_64-pc-windows-msvc`）、Visual Studio Build Tools 和 Windows SDK。
 
 ```powershell
-git clone https://github.com/GEORGEWWWU/Wacisland.git
+git clone https://github.com/ShiguangMeng/Wacisland.git
 cd Wacisland
 cargo build --release --locked
 ```
@@ -288,14 +300,15 @@ winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait
 
 <div align="center">
 
-由 **Ryenryen** 独立设计与开发，采用 MIT 许可。
+Wacisland 由 **Ryenryen** 设计开发，采用 MIT 许可。本仓库是 **ShiguangMeng** 维护的 fork，
+当前版本在插件系统、多组件信息栏与详情页配置上独立演进，并定期同步上游更新。
 
 <p>
-  <a href="https://georgewu.top"><img src="https://img.shields.io/badge/个人主页-georgewu.top-18181B?style=flat-square&amp;logo=googlechrome&amp;logoColor=white" alt="个人主页" /></a>
-  <a href="https://blog.georgewu.top"><img src="https://img.shields.io/badge/个人博客-blog.georgewu.top-3F3F46?style=flat-square&amp;logo=rss&amp;logoColor=white" alt="个人博客" /></a>
+  <a href="https://github.com/ShiguangMeng/Wacisland"><img src="https://img.shields.io/badge/fork-ShiguangMeng%2FWacisland-18181B?style=flat-square&amp;logo=github" alt="fork 仓库" /></a>
+  <a href="https://github.com/GEORGEWWWU/Wacisland"><img src="https://img.shields.io/badge/上游-GEORGEWWWU%2FWacisland-52525B?style=flat-square&amp;logo=github" alt="上游仓库" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-52525B?style=flat-square" alt="MIT License" /></a>
 </p>
 
-如果 Wacisland 对你有帮助，欢迎点亮一颗 ⭐ [Star](https://github.com/GEORGEWWWU/Wacisland)。
+如果 fork 对你有帮助，欢迎点亮一颗 ⭐ [Star](https://github.com/ShiguangMeng/Wacisland)。
 
 </div>
