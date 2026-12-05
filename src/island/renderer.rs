@@ -4726,7 +4726,7 @@ fn format_mmss(secs: f64) -> String {
     format!("{:02}:{:02}", m, s)
 }
 
-fn current_local_time_strings(use_24h: bool) -> (String, String) {
+pub(super) fn current_local_time_strings(use_24h: bool) -> (String, String) {
     let st = unsafe { GetLocalTime() };
     let compact = if use_24h {
         format!(

@@ -38,7 +38,8 @@ use crate::gfx::backdrop::{CompositionHost, IslandCompositionSurface};
 use crate::gfx::liquid_glass::{BackdropUpdate, LiquidGlassEngine, LiquidGlassStyle};
 use crate::gfx::GpuContext;
 use crate::island::renderer::{
-    current_xiaoyu_subline, side_content_reserve, side_media_width, wave_transition_duration_secs,
+    current_local_time_strings, current_xiaoyu_subline, side_content_reserve, side_media_width,
+    wave_transition_duration_secs,
     HitTarget, IslandRenderer, LyricContent, LyricRenderState, Rect, CANVAS_H_DIP,
     LYRIC_COUNTDOWN_CONTENT_W, LYRIC_GAP_LEFT,
     LYRIC_GAP_RIGHT_PLAIN, LYRIC_GAP_RIGHT_VIZ, MAX_LYRIC_CANVAS_W_DIP, MIN_CANVAS_W_DIP,
@@ -371,6 +372,8 @@ pub struct IslandWindow {
     strip_frame: Option<strip::Strip>,
     /// 信息栏宽度随歌词变化时锚定的左端，避免整条胶囊左右平移。
     strip_anchor_x: Option<f32>,
+    /// 当前锚点对应的段集合；段增删时重新开始居中，避免岛体整体右移。
+    strip_anchor_key: Option<String>,
     /// 上一帧信息栏是否生效：用于区分「刚进入信息栏」与「句长变化」。
     strip_prev_active: bool,
     /// 本次展开是否由信息栏里的内置段（小雨/时钟）触发，决定展开页展示哪张卡。
@@ -600,6 +603,7 @@ impl IslandWindow {
                 xiaoyu,
                 strip_frame: None,
                 strip_anchor_x: None,
+                strip_anchor_key: None,
                 strip_prev_active: false,
                 expanded_focus: None,
                 expand_min_width: None,
@@ -1608,6 +1612,125 @@ impl IslandWindow {
         })
     }
 
+    /// 展开详情卡的自适应尺寸：插件通过 DETAIL 槽的 slot_layout 自主声明；
+    /// 内置组件按当前文本实测宽度与已启用的元素计算，避免固定尺寸留下空白或裁切。
+    fn detail_auto_size(
+        &mut self,
+        gpu: &GpuContext,
+        cfg: &AppConfig,
+        media: &MediaSnapshot,
+        spectrum_levels: [f32; SPECTRUM_BANDS],
+        mon_w_dip: f32,
+    ) -> Option<(f32, f32)> {
+        if !self.expanded || cfg.island_position.is_side() {
+            return None;
+        }
+        let max_w = (mon_w_dip - 48.0).max(240.0);
+        match self.expanded_focus {
+            Some(renderer::StripFocus::Plugin(idx)) => {
+                let theme = crate::plugin::host::theme_for(cfg.is_dark_effective(), self.dpi / 96.0);
+                let pctx = CallCtx {
+                    media,
+                    lyric: None,
+                    lyric_offset: cfg.lyrics_offset_secs,
+                    spectrum: spectrum_levels,
+                    theme,
+                    dpi: self.dpi / 96.0,
+                    expanded: true,
+                    visible: self.is_visible,
+                    performance: cfg.performance_mode,
+                };
+                let avail_w = (cfg.expanded_width * 1.6).clamp(280.0, max_w);
+                let avail_h = 220.0_f32.min((self.canvas_h_dip - 24.0).max(120.0));
+                let claim = plugins::claim_slot_of(
+                    idx,
+                    wacisland_plugin_api::slot::DETAIL,
+                    &pctx,
+                    avail_w,
+                    avail_h,
+                )?;
+                let w = if claim.layout.width > 0.0 {
+                    claim.layout.width.clamp(160.0, max_w)
+                } else {
+                    avail_w
+                };
+                let h = if claim.layout.height > 0.0 {
+                    claim.layout.height.clamp(72.0, avail_h)
+                } else {
+                    avail_h
+                };
+                Some((w, h))
+            }
+            Some(renderer::StripFocus::Xiaoyu) => {
+                let headline = if cfg.detail_cards.xiaoyu_greeting {
+                    self.xiaoyu_headline()
+                } else {
+                    self.xiaoyu.current_expression().expanded_title_zh()
+                };
+                let subline = if cfg.detail_cards.xiaoyu_date {
+                    current_xiaoyu_subline(cfg.use_24h_time)
+                } else {
+                    String::new()
+                };
+                let w = self
+                    .renderer
+                    .measure_xiaoyu_expanded_width(gpu, headline, &subline)
+                    .clamp(240.0, max_w);
+                let h = if cfg.detail_cards.xiaoyu_date {
+                    XIAOYU_EXPANDED_H
+                } else {
+                    XIAOYU_EXPANDED_H - 14.0
+                };
+                Some((w, h))
+            }
+            Some(renderer::StripFocus::Clock) => {
+                let (time_str, date_str) = current_local_time_strings(cfg.use_24h_time);
+                let mut subline = String::new();
+                if cfg.detail_cards.clock_date {
+                    subline = date_str;
+                }
+                if !media.has_session && cfg.detail_cards.clock_waiting_hint {
+                    subline = if subline.is_empty() {
+                        "等待媒体播放".to_string()
+                    } else {
+                        format!("{} · 等待媒体播放", subline)
+                    };
+                }
+                let tw = self.renderer.measure_compact_title_width(gpu, &time_str) * 1.2;
+                let sw = self.renderer.measure_compact_title_width(gpu, &subline);
+                let w = (tw.max(sw) + 64.0).clamp(200.0, 420.0).min(max_w);
+                let h = if subline.is_empty() { 52.0 } else { 66.0 };
+                Some((w, h))
+            }
+            None if media.has_session => {
+                let title = if media.title.trim().is_empty() {
+                    media.artist_or_album().to_string()
+                } else {
+                    media.title.clone()
+                };
+                let metadata = media.artist_or_album();
+                let tw = self.renderer.measure_compact_title_width(gpu, &title);
+                let aw = self.renderer.measure_compact_title_width(gpu, metadata);
+                let w = (86.0 + tw.max(aw) * 1.2 + 44.0)
+                    .clamp(240.0, cfg.expanded_width.max(240.0));
+                let (keep_progress, keep_controls) = (
+                    cfg.detail_cards.media_progress,
+                    cfg.detail_cards.media_controls,
+                );
+                let mut h = match (keep_progress, keep_controls) {
+                    (false, false) => 96.0,
+                    (false, true) | (true, false) => 122.0,
+                    (true, true) => 142.0,
+                };
+                if !cfg.detail_cards.media_artist {
+                    h -= 12.0;
+                }
+                Some((w, h))
+            }
+            _ => None,
+        }
+    }
+
     pub fn tick_and_render(
         &mut self,
         gpu: &GpuContext,
@@ -1973,7 +2096,7 @@ impl IslandWindow {
             0.0
         };
         let mut side_lyric_overflow = 0.0;
-        let (mut expanded_width, expanded_h, expanded_r) = if side_mode {
+        let (mut expanded_width, mut expanded_h, mut expanded_r) = if side_mode {
             let width = if side_media_expanded {
                 let content_w = match &self.lyric_current {
                     LyricSlotOwned::Text(text) => {
@@ -2024,7 +2147,17 @@ impl IslandWindow {
         } else {
             (264.0, 66.0, 22.0)
         };
-        if let Some(min_w) = self.expand_min_width {
+        if let Some((auto_w, auto_h)) = self.detail_auto_size(
+            gpu,
+            cfg,
+            media,
+            spectrum_levels,
+            mon_w_dip,
+        ) {
+            expanded_width = auto_w;
+            expanded_h = auto_h;
+            expanded_r = expanded_h * 0.20;
+        } else if let Some(min_w) = self.expand_min_width {
             expanded_width = expanded_width.max(min_w);
         }
         let (side_lyric_offset, side_scroll_active) = if side_lyric_overflow > 0.0 {
@@ -2197,6 +2330,19 @@ impl IslandWindow {
         if strip_active && !side_mode && !self.expanded {
             // 歌词句长变化时宽度随之变化；锚定左端让胶囊只向右伸缩。
             // 展开态必须回到居中，否则窄的详情卡会整体贴在信息栏左端、看起来向右偏移。
+            // 段集合变化（插件开关、排序调整）时锚点失效，重新按新宽度居中。
+            let key = self.strip_frame.as_ref().map(|strip| {
+                strip
+                    .segments
+                    .iter()
+                    .map(|seg| seg.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join("|")
+            });
+            if key != self.strip_anchor_key {
+                self.strip_anchor_x = None;
+                self.strip_anchor_key = key;
+            }
             let anchor = *self.strip_anchor_x.get_or_insert(pill.x);
             if anchor >= 2.0 && anchor + w <= canvas.0 - 2.0 {
                 pill.x = anchor;
@@ -2205,6 +2351,7 @@ impl IslandWindow {
             }
         } else {
             self.strip_anchor_x = None;
+            self.strip_anchor_key = None;
         }
         let pixels = Rect {
             x: pill.x * scale,

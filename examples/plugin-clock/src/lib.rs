@@ -203,8 +203,18 @@ unsafe extern "C" fn plugin_slot_layout(
                 (16.0_f32.min(avail_w), 16.0_f32.min(avail_h))
             }
             slot::EXPANDED_PANEL => (avail_w.max(120.0), 24.0_f32.min(avail_h)),
-            // 详情页：整卡区域，插件自己决定排版。
-            slot::DETAIL => (avail_w.max(80.0), avail_h.max(40.0)),
+            // 详情页：按当前内容自测尺寸，由插件自行声明给宿主。
+            slot::DETAIL => {
+                let label = clock_text();
+                let title_size = if DETAIL_HINT.load(Ordering::Relaxed) { 30.0 } else { 34.0 };
+                let chars = label.chars().count() as f32;
+                let hint_w = if DETAIL_HINT.load(Ordering::Relaxed) { 240.0 } else { 0.0 };
+                let w = (chars * title_size * 0.62 + hint_w + 56.0)
+                    .ceil()
+                    .clamp(180.0, avail_w);
+                let h: f32 = if DETAIL_HINT.load(Ordering::Relaxed) { 132.0 } else { 96.0 };
+                (w, h.min(avail_h))
+            }
             // 完整形态接管：自行决定胶囊尺寸（宿主钳制在 72–屏幕宽、28–140 DIP）。
             slot::FULL => (220.0_f32.min(avail_w), 56.0_f32.min(avail_h.max(56.0))),
             _ => return 0,
